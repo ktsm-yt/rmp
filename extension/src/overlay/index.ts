@@ -6,9 +6,11 @@ import {
 } from "./logic";
 import { Anchor } from "./anchor";
 import { collectParts, hidePoint, hidePointNotice, isPointed, pointHost, showPoint, showPointNotice } from "./point";
+import { addSent, afterSend, discardSaved, hideThreads, isSendNow, savedCount, savedReplies, sendNowToggle, sentTop, startThreads, threadHost } from "./thread";
 
 type SendReply = { kind: "pick"; list: TargetList } |
-  { kind: "sent"; result: InboxSendResult; route: "now" | "next" | "manual" | "pending" };
+  { kind: "sent"; result: InboxSendResult; route: "now" | "next" | "manual" | "pending";
+    others?: { replyIds: string[]; result: InboxSendResult; route: string }[] };
 const modeName: Record<Mode, string> = { element: "要素", pen: "📷" };
 const modeHint: Record<Mode, string> = {
   element: "クリックで注釈 · 文字をなぞると文字に注釈 · 余白か ⌥ でドラッグして囲む · ⌘ で細かく · Shift で複数",
@@ -92,7 +94,8 @@ class Overlay {
   private picked: { sid: string | null } | undefined;
   // Only the list a ⌘Enter opened ("which session?") sends on a pick; picking from the chip just sets the destination,
   // so more marks can still be added before sending.
-  private sendOnPick = false;
+  // The marks a send waits to send once a target is picked: all (true) or the ones of a comment box's @Claude.
+  private sendOnPick: boolean | Annotation[] = false;
   private readonly watches = new Set<() => void>();
   // Waiting for Claude to point at a sent page's part. Kept past × and hiding the bar: the answer comes later.
   private readonly pointWatches = new Set<{ stop: () => void; poke: () => void }>();
@@ -122,7 +125,7 @@ class Overlay {
     this.shadow.innerHTML = `<style>
       :host{all:initial!important;position:static!important}
       *,*::before,*::after{box-sizing:border-box}
-      button,textarea,span,strong{font:13px/1.4 system-ui,-apple-system,"Hiragino Sans",sans-serif}
+      button,textarea,span,strong,label{font:13px/1.4 system-ui,-apple-system,"Hiragino Sans",sans-serif}
       button{cursor:pointer;border:1px solid #e4e4e7;border-radius:8px;padding:6px 11px;background:#fff;color:#18181b;white-space:nowrap}
       button:hover{background:#f4f4f5}
       button:focus-visible,textarea:focus-visible{outline:2px solid #60a5fa;outline-offset:2px}
@@ -164,6 +167,8 @@ class Overlay {
       .rmp-card textarea{display:block;width:100%;min-height:64px;padding:8px 10px;border:1px solid #e4e4e7;border-radius:10px;background:#fafafa;color:#18181b;resize:vertical}
       .rmp-card textarea:focus{outline:none;border-color:#e5484d;background:#fff;box-shadow:0 0 0 3px #e5484d26}
       .rmp-card-foot{margin-top:10px}
+      .rmp-card-foot label{display:flex;align-items:center;gap:6px;color:#3f3f46;cursor:pointer}
+      .rmp-card-foot .rmp-primary{min-width:72px}
       .rmp-toasts{position:fixed;z-index:2147483647;right:12px;bottom:12px;display:flex;flex-direction:column;align-items:end;gap:6px;max-width:calc(100vw - 24px)}
       .rmp-toast{max-width:100%;padding:10px 14px;background:#18181b;color:#fff;border-radius:10px;box-shadow:0 6px 20px #00000033;font:13px system-ui,sans-serif;white-space:pre-wrap}
       .rmp-toast button{margin-left:8px}
@@ -243,6 +248,9 @@ class Overlay {
 
   async activate(): Promise<void> {
     if (this.active) return;
+    // The sent marks first, so new ones are numbered after them. The PDF viewer (an extension page) keeps none.
+    if (!location.protocol.endsWith("extension:")) await startThreads({ request, room: () => this.annotations.length + savedCount() < 200,
+      changed: () => { this.renderMarks(); this.draft(); }, sendAll: async () => { if (!this.active) await this.activate(); this.run(() => this.send()); } });
     this.active = true;
     this.attach();
     this.renderToolbar();
@@ -258,8 +266,9 @@ class Overlay {
     await this.initializing;
   }
 
-  // The shortcut / toolbar button only hides the bar so the page can be used; × in the bar is what drops the marks.
-  // ponytail: kept in memory, so a reload or another page loses them (the draft in the inbox stays).
+  // The shortcut / toolbar button only hides the bar so the page can be used; × in the bar is what drops the marks
+  // (and the replies saved in the cards; sent marks stay until ✓). ponytail: kept in memory, so a reload or another
+  // page loses the unsent ones (the draft in the inbox stays); sent marks come back from the inbox.
   hide(): void {
     // Strokes not yet made into a mark are dropped, as with Esc.
     if (this.mode === "pen") { this.shapes = []; this.setMode("element"); }
@@ -281,6 +290,7 @@ class Overlay {
     this.unfreeze();
     this.saveComment(true);
     this.annotations = [];
+    discardSaved();
     this.selected = [];
     this.elements.clear();
     this.ranges.clear();
@@ -322,14 +332,14 @@ class Overlay {
     await this.copyText(String(this.tabId), "タブ ID をコピーしました");
   }
 
-  private isOurs(event: Event): boolean { const path = event.composedPath(); return path.includes(this.host) || path.includes(pointHost); }
+  private isOurs(event: Event): boolean { const path = event.composedPath(); return path.includes(this.host) || path.includes(pointHost) || path.includes(threadHost); }
   // Presses the annotation mode leaves to the page: on our own bars, and on a part Claude framed.
   private passes(event: Event): boolean { return this.isOurs(event) || isPointed(event); }
   private point(event: MouseEvent): Point { return { x: event.clientX + scrollOffset("x"), y: event.clientY + scrollOffset("y") }; }
 
   private targetAt(x: number, y: number, smallest: boolean): Element | null {
     // pdf.js lays a link's transparent box over its text; the text under it is the target.
-    const targets = document.elementsFromPoint(x, y).filter((element) => element !== this.host && element !== pointHost &&
+    const targets = document.elementsFromPoint(x, y).filter((element) => element !== this.host && element !== pointHost && element !== threadHost &&
       !this.host.contains(element) && element !== document.documentElement && element !== document.body && !element.closest(PDF_LINKS));
     if (!smallest) {
       const top = targets[0];
@@ -514,7 +524,8 @@ class Overlay {
   }
 
   private onKey(event: KeyboardEvent): void {
-    if (!this.active) return;
+    // The reply box under a sent mark has its own keys (overlay/thread.ts): ⌘Enter there is not the bar's send.
+    if (!this.active || event.composedPath().includes(threadHost)) return;
     this.onCommandKey(event, true);
     const target = event.composedPath()[0];
     const inComment = target === this.editor;
@@ -532,7 +543,8 @@ class Overlay {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (action === "list") { this.handleListKey(event); return; }
-    if (this.sending) return;
+    // A held ⌘Enter repeats: after @Claude sent one mark the box is gone, and a repeat would send all the rest.
+    if (this.sending || (action === "send" && event.repeat)) return;
     if (action === "mode" || action === "mode-back") this.setMode(nextMode(this.mode, action === "mode" ? 1 : -1));
     else if (action === "save") this.saveComment(true);
     else if (action === "cancel") this.cancel();
@@ -540,6 +552,7 @@ class Overlay {
     else if (action === "pen-finish") this.run(() => this.finishPen(true));
     else if (action === "pen-undo") { this.shapes.pop(); this.renderStrokes(); }
     else if (action === "pen-cancel") this.cancelPen();
+    else if (action === "send" && inComment && isSendNow()) this.sendSelected();
     else if (action === "send") { this.saveComment(true); this.run(() => this.send()); }
   }
 
@@ -569,9 +582,9 @@ class Overlay {
 
   private add(value: Omit<Annotation, "displayNumber" | "url" | "title">, extend = false): Annotation | null {
     if (this.sending || !this.active) return null;
-    if (this.annotations.length >= 200) { this.toast("注釈は200件までです。送ってから追加してください"); return null; }
+    if (this.annotations.length + savedCount() >= 200) { this.toast("注釈は200件までです。送ってから追加してください"); return null; }
     this.saveComment(!extend);
-    const annotation = newAnnotation(this.annotations, value);
+    const annotation = newAnnotation(this.annotations, value, sentTop());
     this.annotations.push(annotation);
     const anchor = annotation.displayRect && !this.paged() && Anchor.under(annotation.displayRect, (x, y) => this.targetAt(x, y, false));
     if (anchor) this.anchors.set(annotation, anchor);
@@ -579,7 +592,7 @@ class Overlay {
     if (extend && this.editor) this.updateComment();
     else this.openComment(annotation);
     this.renderMarks();
-    this.drafts.schedule(this.annotations);
+    this.draft();
     return annotation;
   }
 
@@ -669,7 +682,7 @@ class Overlay {
     this.placeMarks(rects);
     if (!this.raf && this.active && this.annotations.length) this.raf = requestAnimationFrame(this.follow);
     const count = this.shadow.querySelector(".rmp-count");
-    if (count) count.textContent = `注釈 ${this.annotations.length}`;
+    if (count) count.textContent = this.count();
     this.positionEditor();
   }
 
@@ -695,9 +708,9 @@ class Overlay {
     newline.textContent = "Shift+Enter で改行";
     const remove = this.button("削除", async () => this.deleteSelected());
     remove.classList.add("rmp-danger");
-    const save = this.button("保存", async () => this.saveComment(true));
+    // @Claude as in a card's reply box: ticked, its button and ⌘Enter send this mark alone, now.
+    const save = this.button("保存", async () => { if (isSendNow()) this.sendSelected(); else this.saveComment(true); });
     save.classList.add("rmp-primary");
-    foot.append(newline, remove, save);
     const field = document.createElement("textarea");
     field.dataset.rmpComment = "true";
     field.setAttribute("aria-label", "コメント");
@@ -711,6 +724,7 @@ class Overlay {
     this.card = card;
     this.cardMoved = false;
     this.draggable(card, () => { this.cardMoved = true; });
+    foot.append(sendNowToggle(save, field), newline, remove, save);
     card.append(head, field, foot);
     this.shadow.append(card);
     this.positionEditor();
@@ -739,12 +753,19 @@ class Overlay {
     for (const annotation of this.annotations) {
       if (this.selected.includes(annotation.displayNumber)) annotation.comment = this.editor.value;
     }
-    this.drafts.schedule(this.annotations);
+    this.draft();
   }
 
   private saveComment(close: boolean): void {
     this.updateComment();
     if (close && this.editor) { this.editor = null; this.card?.remove(); this.card = null; this.renderMarks(); }
+  }
+
+  // The comment box's marks alone; the other marks, their comments and the saved replies stay for the next send.
+  private sendSelected(): void {
+    const chosen = this.annotations.filter((a) => this.selected.includes(a.displayNumber));
+    this.saveComment(true);
+    if (chosen.length) this.run(() => this.send(chosen));
   }
 
   // Esc: close the comment and deselect; a selected mark that still has no comment is dropped.
@@ -767,11 +788,11 @@ class Overlay {
       }
     }
     this.annotations = this.annotations.filter((a) => !gone.has(a.displayNumber));
-    this.annotations.forEach((a, index) => { a.displayNumber = index + 1; });
+    this.annotations.forEach((a, index) => { a.displayNumber = sentTop() + index + 1; });
     this.selected = [];
     this.renderMarks();
     this.renderStrokes();
-    this.drafts.schedule(this.annotations);
+    this.draft();
   }
 
   private renderToolbar(): void {
@@ -793,7 +814,7 @@ class Overlay {
     }
     const count = document.createElement("span");
     count.className = "rmp-count";
-    count.textContent = `注釈 ${this.annotations.length}`;
+    count.textContent = this.count();
     this.toolbar.append(state, modes, count);
     const destination = this.picked ? this.picked.sid :
       this.list?.decision.action === "send" ? this.list.decision.to : null;
@@ -936,37 +957,43 @@ class Overlay {
     this.renderToolbar();
     const send = this.sendOnPick;
     this.sendOnPick = false;
-    if (send && this.annotations.length) return this.send();
+    if (send && (this.annotations.length || savedCount())) return this.send(send === true ? undefined : send.filter((a) => this.annotations.includes(a)));
     await request({ type: "rmp:pick", url: location.href, sid });
     if (this.annotations.length) this.toast("宛先を決めました。⌘Enter か『送る』で送ります");
   }
 
-  private async send(): Promise<void> {
+  private async send(only?: Annotation[]): Promise<void> {
     if (this.sending || this.capturing) return;
     await this.finishPen();
     this.saveComment(true);
-    if (!this.annotations.length) { this.toast("注釈を付けてから送ってください"); return; }
+    const chosen = only ?? this.annotations;
+    if (!chosen.length && (only || !savedCount())) { this.toast("注釈を付けてから送ってください"); return; }
     this.sending = true;
     this.renderToolbar();
     try {
-      const annotations = this.annotations.map(({ displayRect: _displayRect, ...annotation }) => annotation);
+      // Where each mark is now, so the sent mark is drawn there again (pageRect; not in the PDF viewer).
+      const viewer = "__rmpViewerCapture" in window;
+      const marks = chosen.map(({ displayRect: _displayRect, ...annotation }) =>
+        viewer ? annotation : { ...annotation, pageRect: this.rectOf(annotation) });
       // The PDF viewer's parts are pdf.js's own toolbar, not the document.
-      const parts = "__rmpViewerCapture" in window ? null : collectParts();
-      if (parts) annotations[0] = { ...annotations[0]!, parts: parts.list, partsTotal: parts.total };
+      const parts = viewer || !marks.length ? null : collectParts();
+      if (parts) marks[0] = { ...marks[0]!, parts: parts.list, partsTotal: parts.total };
+      const replies = only ? [] : savedReplies();
       const reply = await request<SendReply>({ type: "rmp:send", url: location.href,
-        annotations, picked: this.picked });
-      if (reply.kind === "pick") { this.sendOnPick = true; if (this.active) this.renderList(reply.list); return; }
+        annotations: [...marks, ...replies], picked: this.picked });
+      if (reply.kind === "pick") { this.sendOnPick = only ?? true; if (this.active) this.renderList(reply.list); return; }
+      afterSend(replies.map((r) => r.replyId!), reply);
+      if (reply.result.reason === "empty") return;
       if (!reply.result.ok) {
         this.toast(reply.result.reason === "inbox_timeout" ?
           "届いたか分からない。/rmp で確かめてから送り直す" : "送信できませんでした。注釈は残しています");
         return;
       }
-      this.annotations = [];
+      if (!viewer && reply.result.ticket) addSent(reply.result.ticket, marks, chosen.map((a) => this.elements.get(a)));
+      const gone = new Set(chosen);
+      for (const annotation of gone) for (const kept of [this.elements, this.ranges, this.anchors, this.inks]) kept.delete(annotation);
+      this.annotations = this.annotations.filter((a) => !gone.has(a));
       this.selected = [];
-      this.elements.clear();
-      this.ranges.clear();
-      this.anchors.clear();
-      this.inks.clear();
       this.renderMarks();
       this.renderStrokes();
       const ticket = reply.result.ticket;
@@ -975,7 +1002,7 @@ class Overlay {
       else if (reply.route === "now" && reply.result.via === "codex") this.toast("今すぐ: Codex のキューに積みました");
       else this.toast(reply.route === "now" ? "今すぐ: 届けました" : reply.route === "next" ?
         "次の入力で知らせます" : reply.route === "pending" ? "配送の返事を待っています。60秒後に未読なら手で届けられます" : "受信箱に保存しました");
-      await this.drafts.clear();
+      if (only) this.draft(); else await this.drafts.clear();
       if (ticket && this.active) {
         const stop = startDeliveryWatch(ticket, reply.route, (value) => request({ type: "rmp:status", ticket: value }),
           () => this.toast("読まれた"), (text, success) => this.copyText(text, success), window, runtime);
@@ -1003,12 +1030,13 @@ class Overlay {
     const hidden = [...this.shadow.querySelectorAll<HTMLElement>(".rmp-toolbar,.rmp-penbar,.rmp-list,.rmp-card,.rmp-toast,.rmp-hover,.rmp-note")];
     for (const element of hidden) element.style.visibility = "hidden";
     hidePoint(true);
+    hideThreads(true);
     try {
       await new Promise(requestAnimationFrame);
       await new Promise(requestAnimationFrame);
       const viewerCapture = (window as Window & { __rmpViewerCapture?: () => Promise<Screenshot> }).__rmpViewerCapture;
       return viewerCapture ? await viewerCapture() : await request<Screenshot>({ type: "rmp:capture" });
-    } finally { for (const element of hidden) element.style.visibility = ""; hidePoint(false); }
+    } finally { for (const element of hidden) element.style.visibility = ""; hidePoint(false); hideThreads(false); }
   }
 
   private async freeze(): Promise<void> {
@@ -1054,9 +1082,15 @@ class Overlay {
     for (const annotation of this.annotations) {
       if (this.selected.includes(annotation.displayNumber)) Object.assign(annotation, { focusLog: this.trail });
     }
-    this.drafts.schedule(this.annotations);
+    this.draft();
     this.toast("焦点の記録を取りました");
   }
+
+  // The bar's count: the saved replies are counted apart from the marks.
+  private count(): string {
+    return savedCount() ? `印 ${this.annotations.length} 件・返信 ${savedCount()} 件` : `注釈 ${this.annotations.length}`;
+  }
+  private draft(): void { this.drafts.schedule([...this.annotations, ...savedReplies()]); }
 
   private toast(text: string, copy?: string): void {
     const host = this.shadow.querySelector<HTMLElement>(".rmp-toasts") ?? document.createElement("div");

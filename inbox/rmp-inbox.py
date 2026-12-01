@@ -8,6 +8,7 @@
   rmp-inbox.py read --all            # everything unread (rescue)
   rmp-inbox.py read --draft <tabId>  # tab's unsent draft, without changing it
   rmp-inbox.py point <T> <n>[,<n>...] [note]  # frame parts n of send T's parts list on the user's page
+  rmp-inbox.py answer <T> <n> [text]  # Claude's answer beside mark n of send T (text from stdin when not given)
   rmp-inbox.py hook-session          # Claude Code SessionStart hook: register this session
   rmp-inbox.py hook-prompt           # Claude Code UserPromptSubmit hook: register + tell of unread sends
 
@@ -26,11 +27,24 @@ HTTP (127.0.0.1 only, extension origin only):
   POST /point     body: {"ticket": T}    -> 200 {ticket, point: {seq, numbers, note} | null}, the latest
                   `point` for T. The extension polls this after a send and frames those parts on the page.
                   Handing a point out is recorded in points/<T>.served, so `point` can say whether a page took it.
+  POST /threads   body: {url}            -> 200 {threads: [{ticket, title, sid, marks: [{n, kind, comment, selector,
+                  pageRect, waiting, messages: [{from, at, text}]}]}]}, the open marks of every conversation on that
+                  page (url without #). Handing Claude's answers out is recorded in threads/<T>.served (as /point).
+  POST /threads/close body: {ticket, n, url} -> 200 {ok}; 404 when that page has no such open mark. The last one
+                  closed removes the conversation.
+  POST /reply     body: {ticket, n, text, url, replyId} -> 200 {ticket: T2, sid, where}: a new send of kind "reply"
+                  for the conversation's own target (new/<sid>/), delivered like any send. The same replyId gives
+                  the same T2 again.
   GET  /sessions?url=<tab url>[&last=<sid>] -> live Claude sessions + a guess at the target
 
 The first annotation of a send may carry `parts` (the page's headings, links, buttons and fields, numbered
 from 1 in document order: [{n, kind, text}]) and `partsTotal` (how many there were before the extension's
 cap). read prints them under the send, so Claude can answer "where is X?" with a number and `point` it.
+
+A send whose marks carry `pageRect` (the mark's place on the page; the extension adds it outside PDFs) gets a
+conversation, threads/<T>.json: the page keeps the sent marks, Claude answers each with `answer`, and the user's
+replies come back as sends of kind "reply". Conversations untouched for 30 days are dropped.
+Every read-modify-write of a conversation holds threads/.lock (flock: `answer` runs in another process).
 
 Hooks read the hook JSON on stdin (session_id, cwd) and keep a registry
 ~/.rmp-inbox/sessions/<sid>.json. GET /sessions lists a registered session with delivery "next"
@@ -60,6 +74,7 @@ Keep this file runnable by the macOS system python3 (3.9).
 import base64
 import binascii
 import calendar
+import fcntl
 import json
 import os
 import re
@@ -69,6 +84,7 @@ import threading
 import time
 import urllib.request
 import socketserver
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -86,6 +102,7 @@ ALLOWED_ORIGINS = frozenset(
 ROOT = Path(os.environ.get("RMP_INBOX_ROOT") or Path.home() / ".rmp-inbox")
 NEW, READ, IMAGES, DRAFTS = ROOT / "new", ROOT / "read", ROOT / "images", ROOT / "drafts"
 POINTS = ROOT / "points"  # <ticket>.json: the latest `point` for that send
+THREADS = ROOT / "threads"  # <ticket>.json: one send's marks and the conversation on each
 MAX_PARTS = 1000  # the extension caps its list lower (overlay/point.ts); this only bounds what is stored
 REGISTRY = ROOT / "sessions"  # <sid>.json written by the hooks
 CODEX = ROOT / "codex"  # <sid>: a Codex conversation rmv listed (its label); never a Claude session
@@ -968,16 +985,63 @@ def find_ticket(ticket):
     return None, None
 
 
-def store(annotations, sid):
+def store(annotations, sid, thread=None, replies=()):
+    """(ticket, where). With thread, its conversation file is written first; with replies (the reply annotations
+    of this send), each is added to its conversation next; the send file is placed last, so `read` never sees it
+    before its conversations are written. When anything fails, the conversations are put back as they were and
+    the new one removed, and OSError is raised with nothing stored.
+    With thread or replies, the caller holds thread_lock() (taken before _TICKET_LOCK, never the other way)."""
     folder = NEW / sid if sid else NEW
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f".send-{os.getpid()}-{threading.get_ident()}.json"
     tmp.write_text(json.dumps(annotations, ensure_ascii=False))
     # The name is picked and taken in one step: only complete files ever carry a ticket name.
-    with _TICKET_LOCK:
-        ticket = new_ticket()
-        tmp.rename(folder / f"{ticket}.json")
+    try:
+        with _TICKET_LOCK:
+            ticket = new_ticket()
+            before = {}  # conversation ticket -> its text before this send added to it
+            try:
+                if thread is not None:
+                    save_thread(ticket, thread)
+                for a in replies:
+                    add_saved_reply(a, ticket, before)
+                tmp.rename(folder / f"{ticket}.json")
+            except OSError:
+                for base, text in before.items():
+                    try:
+                        (THREADS / f"{base}.json").write_text(text)
+                    except OSError:
+                        print(f"rmp-inbox: send {ticket} failed and conversation {base} could not be put back", file=sys.stderr)
+                if thread is not None:
+                    drop_thread(ticket)
+                raise
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
     return ticket, f"new/{sid}" if sid else "new"
+
+
+def add_saved_reply(a, ticket, before):
+    """A reply saved on the page and sent with /done: added to mark displayNumber of conversation `thread`, unless
+    that mark is closed or gone or the reply is already there (it stays in the send either way)."""
+    base = a["thread"]
+    data = load_thread(base)
+    mark = next((m for m in data["marks"] if m.get("n") == a["displayNumber"] and not m.get("closed")), None) if data else None
+    if mark is None or any(x.get("replyId") == a["replyId"] for m in data["marks"] for x in m.get("messages") or []):
+        return
+    before.setdefault(base, (THREADS / f"{base}.json").read_text())
+    mark.setdefault("messages", []).append(
+        {"from": "user", "at": int(time.time() * 1000), "text": a["comment"], "ticket": ticket, "replyId": a["replyId"]})
+    save_thread(base, data)
+
+
+def replies_fit_their_pages(replies):
+    """False when a reply names a conversation of another page (the url is the sender's, set by the background)."""
+    for a in replies:
+        data = load_thread(a["thread"])
+        if data is not None and data.get("url") != page_url(a.get("url", "")):
+            return False
+    return True
 
 
 def valid_annotations(annotations):
@@ -987,6 +1051,8 @@ def valid_annotations(annotations):
         if not isinstance(annotation, dict) or not isinstance(annotation.get("kind"), str):
             return False
         if not isinstance(annotation.get("displayNumber"), int) or isinstance(annotation["displayNumber"], bool):
+            return False
+        if annotation["kind"] == "reply" and not valid_reply(annotation):
             return False
         for key in ("comment", "text", "url", "title"):
             if key in annotation and not isinstance(annotation[key], str):
@@ -1008,10 +1074,20 @@ def valid_annotations(annotations):
         total = annotation.get("partsTotal")
         if "partsTotal" in annotation and (not isinstance(total, int) or isinstance(total, bool) or total < 0):
             return False
-        rect = annotation.get("imageRect")
-        if "imageRect" in annotation and (not isinstance(rect, dict) or any(not isinstance(rect.get(key), (int, float)) or isinstance(rect.get(key), bool) for key in ("x", "y", "width", "height"))):
-            return False
+        for key in ("imageRect", "pageRect"):
+            rect = annotation.get(key)
+            if key in annotation and (not isinstance(rect, dict) or any(not isinstance(rect.get(k), (int, float)) or isinstance(rect.get(k), bool) for k in ("x", "y", "width", "height"))):
+                return False
     return True
+
+
+def valid_reply(a):
+    """A reply saved beside a sent mark: which conversation and mark, its id, its words; never a mark of its own."""
+    text = a.get("comment")
+    return (isinstance(a.get("thread"), str) and bool(TICKET_RE.match(a["thread"]))
+            and isinstance(a.get("replyId"), str) and bool(UUID_RE.match(a["replyId"]))
+            and isinstance(text, str) and bool(text.strip()) and len(text) <= MAX_TEXT
+            and not any(key in a for key in ("pageRect", "image", "element")))
 
 
 def valid_parts(parts):
@@ -1027,6 +1103,171 @@ def valid_parts(parts):
 
 def draft_path(tab_id):
     return DRAFTS / f"{tab_id}.json"
+
+
+# ---------- Conversations beside the marks (threads/<ticket>.json) ----------
+
+THREAD_DAYS = 30  # a conversation untouched this long is dropped when a page asks
+MAX_TEXT = 4000  # characters (code points) per answer / reply
+THREAD_BODY = 64 * 1024  # 4000 characters of Japanese or emoji, escaped as JSON, plus a long URL
+
+
+def page_url(url):
+    """The page a conversation belongs to: the URL without its #fragment."""
+    return str(url).split("#", 1)[0]
+
+
+@contextmanager
+def thread_lock():
+    """One holder at a time, across processes (the resident inbox and `answer`) and threads: every holder opens
+    the lock file itself, so flock tells them apart."""
+    THREADS.mkdir(parents=True, exist_ok=True)
+    with open(THREADS / ".lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield  # closing the file releases it
+
+
+def load_thread(ticket):
+    """The conversation dict, or None (missing, unreadable, or a version this file does not know)."""
+    try:
+        data = json.loads((THREADS / f"{ticket}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("v") == 1 and isinstance(data.get("marks"), list) else None
+
+
+def save_thread(ticket, data):
+    THREADS.mkdir(parents=True, exist_ok=True)
+    data["updatedAt"] = int(time.time() * 1000)
+    tmp = THREADS / f".{ticket}-{os.getpid()}-{threading.get_ident()}.json"
+    tmp.write_text(json.dumps(data, ensure_ascii=False))
+    tmp.replace(THREADS / f"{ticket}.json")
+
+
+def drop_thread(ticket):
+    for name in (f"{ticket}.json", f"{ticket}.served"):
+        (THREADS / name).unlink(missing_ok=True)
+
+
+def new_thread(annotations, sid):
+    """The conversation for a send from a page, or None. Only the new extension adds pageRect (and not in PDFs),
+    so sends from PDFs and from older extensions get none."""
+    annotations = [a for a in annotations if a.get("kind") != "reply"]  # replies go to their own conversations
+    if not any("pageRect" in a for a in annotations):
+        return None
+    first = annotations[0]
+    marks = []
+    for a in annotations:
+        mark = {"n": a["displayNumber"], "kind": a["kind"], "comment": a.get("comment", ""),
+                "selector": (a.get("element") or {}).get("selector", ""), "closed": False, "messages": []}
+        if "pageRect" in a:
+            mark["pageRect"] = a["pageRect"]
+        marks.append(mark)
+    return {"v": 1, "url": page_url(first.get("url", "")), "title": first.get("title", ""), "sid": sid, "marks": marks}
+
+
+def open_mark(data, n, url):
+    """Mark n of the conversation when it is still open and belongs to the page at url; None otherwise."""
+    if data is None or data.get("url") != page_url(url):
+        return None
+    return next((m for m in data["marks"] if m.get("n") == n and not m.get("closed")), None)
+
+
+def threads_for(url):
+    """([thread], {ticket: newest Claude seq in it}) for POST /threads. Drops conversations untouched for THREAD_DAYS."""
+    url = page_url(url)
+    old = int(time.time() * 1000) - THREAD_DAYS * 86400 * 1000
+    out, seqs = [], {}
+    with thread_lock():
+        for f in sorted(THREADS.glob("*.json")):
+            data = load_thread(f.stem) if TICKET_RE.match(f.stem) else None
+            if data is None:
+                continue
+            if not isinstance(data.get("updatedAt"), int) or data["updatedAt"] < old:
+                drop_thread(f.stem)
+                continue
+            if data.get("url") != url:
+                continue
+            was_read = find_ticket(f.stem)[0] == "read"
+            marks = []
+            for m in data["marks"]:
+                if m.get("closed"):
+                    continue
+                msgs = m.get("messages") or []
+                answered = [x.get("seq") or 0 for x in msgs if x.get("from") == "claude"]
+                # Waiting for Claude: the user has the last word, or the send was read and nothing came back yet.
+                waiting = (bool(msgs) and msgs[-1].get("from") == "user") or (not answered and was_read)
+                marks.append({**{k: m[k] for k in ("n", "kind", "comment", "selector", "pageRect") if k in m},
+                              "waiting": waiting,
+                              "messages": [{k: x.get(k) for k in ("from", "at", "text")} for x in msgs]})
+                if answered:
+                    seqs[f.stem] = max(seqs.get(f.stem, 0), *answered)
+            if marks:
+                out.append({"ticket": f.stem, "title": data.get("title", ""), "sid": data.get("sid", ""), "marks": marks})
+    return out, seqs
+
+
+def thread_served(ticket):
+    try:
+        return int((THREADS / f"{ticket}.served").read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+def mark_thread_served(seqs):
+    """The page was handed Claude's answers up to seq. Only ever moves forward (two asks may finish out of order)."""
+    with thread_lock():
+        for ticket, seq in seqs.items():
+            if seq <= thread_served(ticket) or not (THREADS / f"{ticket}.json").is_file():
+                continue
+            tmp = THREADS / f".{ticket}-{os.getpid()}-{threading.get_ident()}.served"
+            tmp.write_text(str(seq))
+            tmp.replace(THREADS / f"{ticket}.served")
+
+
+def close_mark(ticket, n, url):
+    """200 / 404 for POST /threads/close. Closing the last open mark removes the conversation."""
+    with thread_lock():
+        data = load_thread(ticket)
+        mark = open_mark(data, n, url)
+        if mark is None:
+            return 404
+        mark["closed"] = True
+        if all(m.get("closed") for m in data["marks"]):
+            drop_thread(ticket)
+        else:
+            save_thread(ticket, data)
+    return 200
+
+
+def add_reply(ticket, n, text, url, reply_id):
+    """(status, payload, created) for POST /reply. The reply send (T2) is stored first and removed again when the
+    conversation cannot take the reply. Raises OSError when nothing was stored."""
+    with thread_lock():
+        data = load_thread(ticket)
+        mark = open_mark(data, n, url)
+        if mark is None:
+            return 404, None, False
+        sid = data.get("sid") or ""
+        for m in data["marks"]:  # the extension's resend of one reply: hand back the send made the first time
+            for x in m.get("messages") or []:
+                if x.get("replyId") == reply_id:
+                    return 200, {"ticket": x.get("ticket"), "sid": sid, "where": f"new/{sid}" if sid else "new"}, False
+        send = [{"kind": "reply", "displayNumber": n, "thread": ticket, "comment": text,
+                 "url": data["url"], "title": data.get("title", "")}]
+        t2, where = store(send, sid)
+        mark.setdefault("messages", []).append(
+            {"from": "user", "at": int(time.time() * 1000), "text": text, "ticket": t2, "replyId": reply_id})
+        try:
+            save_thread(ticket, data)
+        except OSError:
+            ((NEW / sid if sid else NEW) / f"{t2}.json").unlink(missing_ok=True)
+            raise
+    return 200, {"ticket": t2, "sid": sid, "where": where}, True
+
+
+THREAD_ROUTES = ("/threads", "/threads/close", "/reply")
+POST_ROUTES = ("/done", "/draft", "/status", "/deliver", "/point", *THREAD_ROUTES)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1066,7 +1307,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         """Preflight for Firefox: X-RMP-To on /done is not a simple header."""
-        if urlsplit(self.path).path not in ("/sessions", "/done", "/draft", "/status", "/deliver", "/point") or not self._allowed():
+        if urlsplit(self.path).path not in ("/sessions", *POST_ROUTES) or not self._allowed():
             self._reply(403)
             return
         self.send_response(204)
@@ -1109,10 +1350,10 @@ class Handler(BaseHTTPRequestHandler):
         self._reply(200, sessions_for(url, last if UUID_RE.match(last) else ""))
 
     def do_POST(self):
-        if self.path not in ("/done", "/draft", "/status", "/deliver", "/point") or not self._allowed():
+        if self.path not in POST_ROUTES or not self._allowed():
             self._reply(403)
             return
-        raw = self._body(MAX_BODY if self.path in ("/done", "/draft") else 4096)
+        raw = self._body(MAX_BODY if self.path in ("/done", "/draft") else THREAD_BODY if self.path in THREAD_ROUTES else 4096)
         if raw is None:
             self._reply(400)
             return
@@ -1120,6 +1361,12 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw)
         except ValueError:
             self._reply(400)
+            return
+        if self.path in THREAD_ROUTES:
+            try:
+                self._thread_route(payload if isinstance(payload, dict) else {})
+            except OSError:
+                self._reply(500)
             return
         if self.path == "/deliver":
             # Only {sid, ticket}: the text typed is built here from the ticket, never taken from the request.
@@ -1181,15 +1428,62 @@ class Handler(BaseHTTPRequestHandler):
         if not payload:
             self._reply(200, {"ticket": None, "where": None})
             return
-        ticket, where = store(payload, sid)
+        replies = [a for a in payload if a["kind"] == "reply"]
+        try:
+            with thread_lock():
+                if not replies_fit_their_pages(replies):
+                    self._reply(400)
+                    return
+                ticket, where = store(payload, sid, new_thread(payload, sid), replies)
+        except OSError:
+            self._reply(500)
+            return
         self._reply(200, {"ticket": ticket, "where": where})
         count = len(payload)
 
         def tell():
             target = f" → {session_label(sid)}" if sid else ""
-            notify(f"注釈 {count} 件を受信{target}。/rmp {ticket}")
+            of = f" (うち返信 {len(replies)} 件) " if replies else ""
+            notify(f"注釈 {count} 件{of}を受信{target}。/rmp {ticket}")
 
         threading.Thread(target=tell, daemon=True).start()
+
+    def _thread_route(self, p):
+        """POST /threads, /threads/close, /reply. url is the page's own (the background takes it from the sender
+        frame), so a page cannot ask for or answer another page's conversation."""
+        url = p.get("url")
+        if not isinstance(url, str) or not url:
+            self._reply(400)
+            return
+        if self.path == "/threads":
+            threads, seqs = threads_for(url)
+            self._reply(200, {"threads": threads})
+            if seqs:
+                mark_thread_served(seqs)
+            return
+        ticket, n = p.get("ticket"), p.get("n")
+        if not isinstance(ticket, str) or not TICKET_RE.match(ticket) or not isinstance(n, int) or isinstance(n, bool):
+            self._reply(400)
+            return
+        if self.path == "/threads/close":
+            code = close_mark(ticket, n, url)
+            self._reply(code, {"ok": True} if code == 200 else None)
+            return
+        text, reply_id = p.get("text"), p.get("replyId")
+        if (not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT
+                or not isinstance(reply_id, str) or not UUID_RE.match(reply_id)):
+            self._reply(400)
+            return
+        code, body, created = add_reply(ticket, n, text, url, reply_id)
+        self._reply(code, body)
+        if created:
+            sid, t2 = body["sid"], body["ticket"]
+
+            def tell():
+                target = f" → {session_label(sid)}" if sid else ""
+                notify(f"印 {n} への返信{target}。/rmp {t2}")
+
+            threading.Thread(target=tell, daemon=True).start()
 
     def log_message(self, *args):
         pass
@@ -1222,12 +1516,58 @@ def describe(a, stem):
     return line
 
 
+def indented(text):
+    """The user's or Claude's own words: line breaks kept, indented like コメント: so no line can pass for a header."""
+    return str(text).replace("\r\n", "\n").replace("\n", "\n      ")
+
+
+def answer_line(ticket, n):
+    return f"    返事 (印の横に出す): python3 {Path(__file__).resolve()} answer {ticket} {flat(n)} <<'EOF' … EOF"
+
+
+def print_reply_body(stem, a, answer=True):
+    """One reply typed beside a mark: the conversation before this reply, the reply, and the answer line (always
+    the conversation's own ticket). Shared by /reply sends, replies sent with marks, and drafts."""
+    base, n = str(a.get("thread", "")), a.get("displayNumber")
+    thread = load_thread(base) if TICKET_RE.match(base) else None
+    mark = next((m for m in thread["marks"] if m.get("n") == n), None) if thread else None
+    if mark:
+        print(f"  これまでの会話 (印 {flat(n)}):")
+        print(f"    あなた (印のコメント): {indented(mark.get('comment', ''))}")
+        for x in mark.get("messages") or []:
+            if (x.get("replyId") == a["replyId"]) if a.get("replyId") else x.get("ticket") == stem:
+                break
+            who = "Claude (前の返事)" if x.get("from") == "claude" else "あなた"
+            print(f"    {who}: {indented(x.get('text', ''))}")
+    print(f"  今回の返信 (あなた): {indented(a.get('comment', ''))}")
+    if mark and not mark.get("closed"):
+        if answer:
+            print(answer_line(base, n))
+    else:
+        print("  (この会話は閉じられています。返事はチャットに書く)")
+
+
 def print_send(f, note=""):
     anns = json.loads(f.read_text())
     first = anns[0] if anns else {}
-    print(f"=== {f.stem} ({len(anns)} 件){note} {flat(first.get('title', ''))}\n{flat(first.get('url', ''))}")
+    if len(anns) == 1 and first.get("kind") == "reply":  # one reply sent from its card (/reply)
+        print(f"=== {f.stem} 印 {flat(first.get('displayNumber'))} への返信 (元 {flat(first.get('thread', ''))}){note} "
+              f"{flat(first.get('title', ''))}\n{flat(first.get('url', ''))}")
+        print_reply_body(f.stem, first)
+        return
+    replies = sum(a.get("kind") == "reply" for a in anns)
+    count = f"印 {len(anns) - replies} 件・返信 {replies} 件" if replies else f"{len(anns)} 件"
+    print(f"=== {f.stem} ({count}){note} {flat(first.get('title', ''))}\n{flat(first.get('url', ''))}")
+    thread = load_thread(f.stem)
+    open_marks = {m.get("n") for m in thread["marks"] if not m.get("closed")} if thread else set()
     for a in anns:
+        if a.get("kind") == "reply":
+            print(f"印 {flat(a.get('displayNumber'))} への返信 (会話 {flat(a.get('thread', ''))})")
+            print_reply_body(f.stem, a)
+            continue
         print(describe(a, f.stem))
+        if a.get("displayNumber") in open_marks:
+            print(answer_line(f.stem, a["displayNumber"]))
     parts = first.get("parts")
     if isinstance(parts, list) and parts:
         total = first.get("partsTotal") or len(parts)
@@ -1307,6 +1647,59 @@ def point(args):
               "赤枠が見えているかを user に確かめ、見えなければ場所を文で伝えてください (受け取れない理由はページの右上にも出ます)")
 
 
+def thread_of(ticket):
+    """The conversation a ticket belongs to: its own, or for a reply send, the send it replies to."""
+    if (THREADS / f"{ticket}.json").is_file():
+        return ticket
+    _, path = find_ticket(ticket)
+    try:
+        first = json.loads(path.read_text())[0]
+        if first.get("kind") == "reply" and TICKET_RE.match(str(first.get("thread"))):
+            return first["thread"]
+    except (AttributeError, OSError, ValueError, IndexError, KeyError, TypeError):
+        pass
+    return ticket
+
+
+def answer(args):
+    """answer <ticket> <n> [text]: Claude's answer beside mark n (text from stdin when not given)."""
+    ticket = args[0] if args else ""
+    if not TICKET_RE.match(ticket):
+        sys.exit(f"ticket {ticket or '（未指定）'} の形が違います (YYYYMMDD-HHMMSS-NNNNNN)")
+    if len(args) < 2 or not args[1].isdigit():
+        sys.exit("印の番号を 1 つ渡してください (例: answer <ticket> 1)")
+    n = int(args[1])
+    text = (" ".join(args[2:]) if len(args) > 2 else sys.stdin.read()).strip()
+    if not text:
+        sys.exit("返事の本文がありません (引数か標準入力で渡してください)")
+    if len(text) > MAX_TEXT:
+        sys.exit(f"返事が長すぎます ({len(text)} 字。{MAX_TEXT} 字まで)")
+    base = thread_of(ticket)
+    seq = time.time_ns()
+    with thread_lock():  # read again under the lock: a close may have removed it meanwhile; never recreate it
+        data = load_thread(base)
+        if data is None:
+            sys.exit(f"この会話は閉じられています ({base}。会話の無い送信 (PDF・古い版の拡張から送った分) も同じ)。返事はチャットに書いてください")
+        mark = next((m for m in data["marks"] if m.get("n") == n), None)
+        if mark is None:
+            sys.exit(f"印 {n} は {base} にありません")
+        if mark.get("closed"):
+            sys.exit(f"印 {n} は閉じられています ({base})。返事はチャットに書いてください")
+        mark.setdefault("messages", []).append({"from": "claude", "at": int(time.time() * 1000), "text": text, "seq": seq})
+        save_thread(base, data)
+    where = f"{base} の印 {n}"
+    deadline = time.time() + POINT_WAIT  # outside the lock: /threads takes it to record what it handed out
+    while thread_served(base) < seq and time.time() < deadline:
+        time.sleep(0.25)
+    if thread_served(base) >= seq:
+        print(f"ページが受け取りました: {where} の横に返事を出しています")
+    else:
+        print(f"保存しました。ページはまだ受け取っていません ({POINT_WAIT:g} 秒待ちました): {where}\n"
+              "answer をもう一度打たないでください (同じ返事が 2 つ並びます。ページが次に問い合わせた時に出ます)。\n"
+              "送ったタブを閉じた、再読み込みした後まだ注釈キーを押していない、拡張を読み込み直していない (古い版のまま) のどれかです。"
+              "送ったタブを開いて注釈キーを押してもらうよう、user に 1 行で頼んでください")
+
+
 def consume(files, notes=None, notify_race=False):
     for f in sorted(files, key=lambda p: p.name):
         target = READ / f.name
@@ -1364,7 +1757,11 @@ def read(args):
         annotations = draft.get("annotations", [])
         print(f"=== 下書き タブ {tab_id} ({len(annotations)} 件) {draft.get('title', '')}\n{draft.get('url', '')}")
         for annotation in annotations:
-            print(describe(annotation, f"draft-{tab_id}"))
+            if isinstance(annotation, dict) and annotation.get("kind") == "reply":
+                print(f"印 {flat(annotation.get('displayNumber'))} への返信 (会話 {flat(annotation.get('thread', ''))}、未送信)")
+                print_reply_body(f"draft-{tab_id}", annotation, answer=False)
+            else:
+                print(describe(annotation, f"draft-{tab_id}"))
         return
     if args and args[0] == "--ticket":
         ticket = args[1] if len(args) > 1 else ""
@@ -1584,6 +1981,8 @@ def main():
         read(sys.argv[2:])
     elif mode == "point":
         point(sys.argv[2:])
+    elif mode == "answer":
+        answer(sys.argv[2:])
     else:
         sys.exit(__doc__)
 

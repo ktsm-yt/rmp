@@ -1,8 +1,9 @@
 import {
-  INBOX_AFTER_RMV, INBOX_BASE_URL, buildTargetList, deliverViaInbox, deliverViaRmv, fetchInboxSessions, fetchPoint, fetchTicketStatus,
-  lastTargetAfterSend, parseLastTarget, postAnnotationsToInbox, probeRmvDeliver,
+  INBOX_AFTER_RMV, INBOX_BASE_URL, buildTargetList, closeMark, deliverViaInbox, deliverViaRmv, fetchInboxSessions, fetchPoint,
+  fetchThreads, fetchTicketStatus, lastTargetAfterSend, pageUrl, parseLastTarget, postAnnotationsToInbox, postReply, probeRmvDeliver,
 } from "./inboxSend";
-import type { InboxSession, InboxSendResult, SessionsReply, TargetDelivery } from "./inboxSend";
+import type { InboxSendReason, InboxSession, InboxSendResult, SessionsReply, TargetDelivery, TargetList } from "./inboxSend";
+import type { Annotation } from "./types";
 import { VIEWER, validMessage } from "./messages";
 
 export type DeliveryRoute = TargetDelivery | "pending";
@@ -17,6 +18,8 @@ export function deliveryRoute(
   if (result.deliver) return "manual";
   return session?.delivery === "next" ? "next" : "manual";
 }
+
+const unsent = (ok: boolean, reason: InboxSendReason): InboxSendResult => ({ ok, ticket: null, where: null, delivered: false, reason });
 
 export function createBackground(api: typeof chrome, fetchImpl: typeof fetch = fetch) {
   // Finish injection before processing another action or command on the same tab.
@@ -78,6 +81,34 @@ export function createBackground(api: typeof chrome, fetchImpl: typeof fetch = f
     else if (change) await api.storage.local.set({ lastTarget: change.set });
   }
 
+  type Targets = { reply: SessionsReply; list: TargetList; extDeliver: boolean };
+
+  async function post(annotations: Annotation[], to: string | null, context: Targets) {
+    const result = await postAnnotationsToInbox(annotations, { to, fetchImpl });
+    if (result.reason !== "stored") return { kind: "sent", result, route: "manual" as DeliveryRoute };
+    return deliver(result, to, context);
+  }
+
+  // A stored send (marks, or one reply from its card) handed to its target the same way.
+  async function deliver(result: InboxSendResult, to: string | null, { reply, list, extDeliver }: Targets) {
+    const session = reply.available ? reply.sessions.find((s) => s.sid === to) : undefined;
+    const option = list.options.find((s) => s.sid === to);
+    if (session?.runtime === "codex") result.runtime = "codex";
+    if (option?.delivery === "now" && to && result.ticket) {
+      // rmv first, as before. The inbox types into the herdr pane itself only when rmv is not there
+      // to (not running, not opted in, does not know the session); never after rmv may have typed.
+      let delivery = extDeliver && session?.deliverable ? await deliverViaRmv(to, result.ticket, { fetchImpl }) : null;
+      if (session?.direct && (!delivery || INBOX_AFTER_RMV.has(delivery.reason)))
+        delivery = await deliverViaInbox(to, result.ticket, { fetchImpl });
+      if (delivery) {
+        result.delivered = delivery.delivered;
+        result.deliver = delivery.reason;
+        result.via = delivery.via;
+      }
+    }
+    return { kind: "sent", result, route: deliveryRoute(result, session) };
+  }
+
   async function handle(raw: unknown, sender: chrome.runtime.MessageSender): Promise<unknown> {
     if (!validMessage(raw, sender, api.runtime.id, api.runtime.getURL(VIEWER))) throw new Error("拡張への依頼が不正です");
     let tabId = sender.tab?.id;
@@ -98,32 +129,48 @@ export function createBackground(api: typeof chrome, fetchImpl: typeof fetch = f
         return { ok: true };
       }
       case "rmp:send": {
-        const { reply, list, extDeliver } = await targets(raw.url, raw.picked);
-        if (list.decision.action === "pick") return { kind: "pick", list };
-        const to = list.decision.to;
-        const result = await postAnnotationsToInbox(raw.annotations, { to, fetchImpl });
-        if (result.reason === "stored") {
-          // Remembering a target must never obscure a successful inbox receipt.
-          await remember(result, to, reply, raw.picked?.sid === null).catch(() => {});
-          const session = reply.available ? reply.sessions.find((s) => s.sid === to) : undefined;
-          const option = list.options.find((s) => s.sid === to);
-          if (session?.runtime === "codex") result.runtime = "codex";
-          if (option?.delivery === "now" && to && result.ticket) {
-            // rmv first, as before. The inbox types into the herdr pane itself only when rmv is not there
-            // to (not running, not opted in, does not know the session); never after rmv may have typed.
-            let delivery = extDeliver && session?.deliverable ? await deliverViaRmv(to, result.ticket, { fetchImpl }) : null;
-            if (session?.direct && (!delivery || INBOX_AFTER_RMV.has(delivery.reason)))
-              delivery = await deliverViaInbox(to, result.ticket, { fetchImpl });
-            if (delivery) {
-              result.delivered = delivery.delivered;
-              result.deliver = delivery.reason;
-              result.via = delivery.via;
-            }
-          }
-          return { kind: "sent", result, route: deliveryRoute(result, session) };
+        // A saved reply may only speak in this page's conversations: its URL is the sender's (the inbox compares).
+        const page = pageUrl(sender.url);
+        const annotations = raw.annotations.map((a) => a.kind === "reply" ? { ...a, url: page } : a);
+        const replies = annotations.filter((a) => a.kind === "reply");
+        // Each conversation's own target. Judgment 4 = B: a saved reply always goes back to the target its
+        // conversation was sent to, as a reply sent from its card does; only one for the bar's target rides along.
+        const own = new Map<string, string>();
+        if (replies.length) {
+          const threads = await fetchThreads(page, { fetchImpl });
+          if (!Array.isArray(threads)) return { kind: "sent", result: unsent(false, "inbox_error"), route: "manual" };
+          for (const thread of threads) own.set(thread.ticket, thread.sid);
         }
-        return { kind: "sent", result, route: "manual" };
+        const away = (a: Annotation) => a.kind === "reply" && own.has(a.thread!);
+        let main = annotations.filter((a) => !away(a));
+        const context = await targets(raw.url, raw.picked);
+        let to: string | null = null;
+        if (main.length) {
+          if (context.list.decision.action === "pick") return { kind: "pick", list: context.list };
+          to = context.list.decision.to;
+        }
+        const groups = new Map<string | null, Annotation[]>();
+        for (const a of replies.filter(away)) {
+          const sid = own.get(a.thread!) || null;
+          if (main.length && sid === to) main.push(a);
+          else groups.set(sid, [...groups.get(sid) ?? [], a]);
+        }
+        main = [...main.filter((a) => a.kind !== "reply"), ...main.filter((a) => a.kind === "reply")];
+        const sent = main.length ? await post(main, to, context) : { kind: "sent", result: unsent(true, "empty"), route: "manual" as DeliveryRoute };
+        if (main.length && sent.result.reason === "stored") await remember(sent.result, to, context.reply, raw.picked?.sid === null).catch(() => {});
+        // One send per other target, sent whatever became of the first: never resent by itself (Plans 13),
+        // the page shows which arrived and keeps the replies that did not.
+        const others = [];
+        for (const [sid, group] of groups) others.push({ replyIds: group.map((a) => a.replyId!), ...await post(group, sid, context) });
+        return { ...sent, others };
       }
+      case "rmp:threads": return { threads: await fetchThreads(pageUrl(sender.url), { fetchImpl }) };
+      case "rmp:reply": {
+        const { result, sid } = await postReply({ ticket: raw.ticket, n: raw.n, text: raw.text, url: pageUrl(sender.url), replyId: raw.replyId }, { fetchImpl });
+        if (!result.ok) return { kind: "sent", result, route: "manual" };
+        return deliver(result, sid || null, await targets(pageUrl(sender.url)));
+      }
+      case "rmp:close": return { ok: await closeMark({ ticket: raw.ticket, n: raw.n, url: pageUrl(sender.url) }, { fetchImpl }) };
       case "rmp:draft": {
         if (tabId === undefined) throw new Error("PDF ビューアのタブ ID を取得できませんでした");
         const response = await fetchImpl(`${INBOX_BASE_URL}/draft`, {

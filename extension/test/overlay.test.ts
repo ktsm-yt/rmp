@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DraftDebouncer, cueText, keyAction, manualToast, newAnnotation, nextMode, rangeText, selectMark, selectorFor, startDeliveryWatch, startPointWatch, startTicketWatch } from "../src/overlay/logic.js";
+import { DraftDebouncer, cueText, keyAction, manualToast, newAnnotation, nextMode, rangeText, replyKey, selectMark, selectorFor, startDeliveryWatch, startPointWatch, startThreadWatch, startTicketWatch } from "../src/overlay/logic.js";
 
 const key = (over: Partial<Parameters<typeof keyAction>[0]> = {}) => keyAction({
   key: "Enter", metaKey: false, isComposing: false, keyCode: 13, isTrusted: true, inComment: false, listOpen: false, ...over,
@@ -82,6 +82,15 @@ describe("mark selection", () => {
     expect(newAnnotation([{ kind: "text", displayNumber: 1 }], { kind: "range", text: "範囲" })).toEqual({
       kind: "range", text: "範囲", displayNumber: 2, url: "https://example.test/page", title: "確認ページ",
     });
+    vi.unstubAllGlobals();
+  });
+
+  it("numbers a new mark after every mark, sent or not, when one was sent alone (@Claude) and left a gap", () => {
+    vi.stubGlobal("location", { href: "https://example.test/page" });
+    vi.stubGlobal("document", { title: "確認ページ" });
+    // Marks 1 and 2, then 2 sent alone (sent top 2), then 4, then 1 sent alone: 4 is left, the sent top is still 2.
+    expect(newAnnotation([{ kind: "text", displayNumber: 4 }], { kind: "range", text: "範囲" }, 2).displayNumber).toBe(5);
+    expect(newAnnotation([{ kind: "text", displayNumber: 1 }], { kind: "range", text: "範囲" }, 2).displayNumber).toBe(3);
     vi.unstubAllGlobals();
   });
 });
@@ -266,5 +275,68 @@ describe("manual copy toast", () => {
     expect(manualToast("stale")).toContain("別の会話");
     expect(manualToast(undefined)).toBe("手で: コピーしました");
     expect(manualToast("rmv_timeout")).toBe("手で: コピーしました");
+  });
+});
+
+describe("reply box under a sent mark", () => {
+  const press = (over: Partial<Parameters<typeof replyKey>[0]>, sendNow: boolean) =>
+    replyKey({ key: "Enter", metaKey: false, isComposing: false, keyCode: 13, ...over }, sendNow);
+  it("maps the 8 cells: Enter saves, Shift+Enter is a new line, ⌘Enter sends one (ticked) or all (unticked)", () => {
+    for (const sendNow of [true, false]) {
+      expect(press({}, sendNow)).toBe("save");
+      expect(press({ shiftKey: true }, sendNow)).toBeNull();
+    }
+    expect(press({ metaKey: true }, true)).toBe("send-one");
+    expect(press({ ctrlKey: true }, true)).toBe("send-one");
+    expect(press({ metaKey: true }, false)).toBe("send-all");
+    expect(press({ ctrlKey: true }, false)).toBe("send-all");
+  });
+  it("never saves or sends on the Enter that commits a composition", () => {
+    for (const sendNow of [true, false]) {
+      expect(press({ isComposing: true }, sendNow)).toBeNull();
+      expect(press({ keyCode: 229, metaKey: true }, sendNow)).toBeNull();
+      expect(press({ key: "a", metaKey: true }, sendNow)).toBeNull();
+    }
+  });
+});
+
+describe("startThreadWatch", () => {
+  it("asks at once and every 3 s without a deadline, not while hidden, one ask at a time, and keeps the last on failure", async () => {
+    vi.useFakeTimers();
+    let hidden = false;
+    let reply: () => Promise<string[] | null> = async () => ["a"];
+    const asked = vi.fn(() => reply());
+    const show = vi.fn();
+    const watch = startThreadWatch(asked, show, { setTimeout, clearTimeout, hidden: () => hidden });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(show).toHaveBeenLastCalledWith(["a"]);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);  // an hour on: still asking
+    expect(asked.mock.calls.length).toBeGreaterThan(1000);
+    const before = asked.mock.calls.length;
+    hidden = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(asked.mock.calls.length).toBe(before);
+    hidden = false;
+    reply = async () => { throw new Error("offline"); };
+    show.mockClear();
+    await vi.advanceTimersByTimeAsync(3000);
+    reply = async () => null;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(show).not.toHaveBeenCalled();  // a failed or empty ask keeps what is shown
+    // a slow ask: pokes during it are kept as one ask right after it
+    let finish = (_: string[]) => {};
+    reply = () => new Promise((done) => { finish = done; });
+    watch.poke();
+    const during = asked.mock.calls.length;
+    watch.poke(); watch.poke();
+    expect(asked.mock.calls.length).toBe(during);
+    reply = async () => ["b"];
+    finish(["slow"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked.mock.calls.length).toBe(during + 1);
+    expect(show.mock.calls).toEqual([[["slow"]], [["b"]]]);
+    watch.stop();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(asked.mock.calls.length).toBe(during + 1);
   });
 });

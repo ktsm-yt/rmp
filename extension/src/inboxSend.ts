@@ -1,7 +1,7 @@
 // Posts the overlay's Send to the local inbox and reports
 // what happened, so the overlay can tell the user instead of dropping a failed send silently.
 
-import type { PointResult } from "./types";
+import type { PointResult, Thread } from "./types";
 
 declare const __RMP_INBOX_BASE_URL__: string | undefined;
 declare const __RMP_RMV_BASE_URL__: string | undefined;
@@ -291,6 +291,67 @@ export async function fetchPoint(
     return { seq: Number(point.seq), numbers: point.numbers as number[], note: typeof point.note === "string" ? point.note : "" };
   } catch {
     return null;
+  }
+}
+
+/** The page a conversation belongs to: its URL without the #fragment (the inbox compares the same way). */
+export const pageUrl = (url: string | undefined) => (url ?? "").split("#")[0]!;
+
+/** POST /threads {url}: the page's conversations; null when the inbox did not answer (keep what is shown),
+ *  "unsupported" for an inbox from before conversations (it refuses the path with 403). */
+export async function fetchThreads(
+  url: string,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number; base?: string } = {},
+): Promise<Thread[] | null | "unsupported"> {
+  try {
+    const response = await (options.fetchImpl ?? fetch)(`${options.base ?? INBOX_BASE_URL}/threads`, {
+      method: "POST", body: JSON.stringify({ url }), signal: AbortSignal.timeout(options.timeoutMs ?? 3000),
+    });
+    if (response.status === 403) return "unsupported";
+    if (response.status !== 200) return null;
+    const body: unknown = await response.json();
+    const threads = isRecordLike(body) ? body.threads : undefined;
+    return Array.isArray(threads) ? threads as Thread[] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** POST /reply: the reply stored as its own send (T2) for the conversation's target. Not retried on a timeout
+ *  (the inbox may have stored it; the same replyId sent again gets the same T2). */
+export async function postReply(
+  body: { ticket: string; n: number; text: string; url: string; replyId: string },
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number; base?: string } = {},
+): Promise<{ result: InboxSendResult; sid: string }> {
+  const result = (ok: boolean, reason: InboxSendReason, ticket: string | null = null, where: string | null = null): InboxSendResult =>
+    ({ ok, ticket, where, delivered: false, reason });
+  let response: Response;
+  try {
+    response = await (options.fetchImpl ?? fetch)(`${options.base ?? INBOX_BASE_URL}/reply`, {
+      method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+    });
+  } catch (error) {
+    return { result: result(false, error instanceof DOMException && error.name === "TimeoutError" ? "inbox_timeout" : "inbox_unreachable"), sid: "" };
+  }
+  if (response.status === 403) return { result: result(false, "inbox_rejected"), sid: "" };
+  const reply: unknown = response.status === 200 ? await response.json().catch(() => null) : null;
+  if (!isRecordLike(reply) || !isTicket(reply.ticket)) return { result: result(false, "inbox_error"), sid: "" };
+  return { result: result(true, "stored", reply.ticket, typeof reply.where === "string" ? reply.where : null),
+    sid: isSessionId(reply.sid) ? reply.sid : "" };
+}
+
+/** POST /threads/close: true when the mark was closed. */
+export async function closeMark(
+  body: { ticket: string; n: number; url: string },
+  options: { fetchImpl?: typeof fetch; base?: string } = {},
+): Promise<boolean> {
+  try {
+    const response = await (options.fetchImpl ?? fetch)(`${options.base ?? INBOX_BASE_URL}/threads/close`, {
+      method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(3000),
+    });
+    return response.status === 200;
+  } catch {
+    return false;
   }
 }
 
