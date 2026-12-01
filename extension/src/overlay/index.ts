@@ -710,7 +710,6 @@ class Overlay {
     // @Claude as in a card's reply box: ticked, its button and ⌘Enter send this mark alone, now.
     const save = this.button("保存", async () => { if (isSendNow()) this.sendSelected(); else this.saveComment(true); });
     save.classList.add("rmp-primary");
-    foot.append(sendNowToggle(save), newline, remove, save);
     const field = document.createElement("textarea");
     field.dataset.rmpComment = "true";
     field.setAttribute("aria-label", "コメント");
@@ -724,6 +723,7 @@ class Overlay {
     this.card = card;
     this.cardMoved = false;
     this.draggable(card, () => { this.cardMoved = true; });
+    foot.append(sendNowToggle(save, field), newline, remove, save);
     card.append(head, field, foot);
     this.shadow.append(card);
     this.positionEditor();

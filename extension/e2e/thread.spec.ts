@@ -281,10 +281,13 @@ test("会話 5 最初のコメント欄: @Claude の ⌘Enter はその印だけ
     await expect(box.locator(".rmp-card-foot label")).toHaveText("@Claude");
     await expect(box.getByRole("checkbox")).not.toBeChecked();
     await expect(box.locator(".rmp-primary")).toHaveText("保存");
-    await box.getByRole("checkbox").check();
-    await expect(box.locator(".rmp-primary")).toHaveText("↑ 送る");
+    // Typed first, then ticked from the keyboard (Tab to it, Space): the caret is back in the box, so ⌘Enter is its own.
     await box.locator("textarea").fill("ここだけ先に聞きたい");
-    await box.locator("textarea").press("Meta+Enter");
+    await box.getByRole("checkbox").focus();
+    await page.keyboard.press("Space");
+    await expect(box.locator(".rmp-primary")).toHaveText("↑ 送る");
+    await expect(box.locator("textarea")).toBeFocused();
+    await page.keyboard.press("Meta+Enter");
     await expect.poll(() => rmp.tickets()).toHaveLength(2);
     const one = (await rmp.tickets()).find((value) => value !== ticket)!;
     const sent = await rmp.annotations(one);

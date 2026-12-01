@@ -111,7 +111,8 @@ export function newAnnotation(
   /** The page's highest sent mark: new marks go on after it. */
   sent = 0,
 ): Annotation {
-  return { ...annotation, displayNumber: sent + annotations.length + 1, url: location.href, title: document.title };
+  // After every mark, not after their count: a mark sent alone (@Claude) leaves a gap among the unsent ones.
+  return { ...annotation, displayNumber: Math.max(sent, ...annotations.map((a) => a.displayNumber)) + 1, url: location.href, title: document.title };
 }
 
 export type Clock = {

@@ -189,9 +189,10 @@ function typingElsewhere(): boolean {
 }
 
 /** The @Claude checkbox for a box whose button `go` saves (unticked) or sends now (ticked). Every box's checkbox
- *  (a card's reply box, the bar's comment box) shows the one choice of the page. */
+ *  (a card's reply box, the bar's comment box) shows the one choice of the page. A change gives the caret back to
+ *  `field`, so the next ⌘Enter is the box's (not the bar's send-all from a focused checkbox). */
 const toggles = new Set<{ check: HTMLInputElement; caption: () => void }>();
-export function sendNowToggle(go: HTMLButtonElement): HTMLLabelElement {
+export function sendNowToggle(go: HTMLButtonElement, field: HTMLTextAreaElement): HTMLLabelElement {
   const label = document.createElement("label"), check = document.createElement("input");
   check.type = "checkbox";
   check.checked = sendNow;
@@ -199,6 +200,7 @@ export function sendNowToggle(go: HTMLButtonElement): HTMLLabelElement {
   check.onchange = () => {
     sendNow = check.checked;
     for (const t of toggles) if (t.check.isConnected || t.check === check) { t.check.checked = sendNow; t.caption(); } else toggles.delete(t);
+    field.focus({ preventScroll: true });
   };
   caption();
   toggles.add({ check, caption });
@@ -294,7 +296,7 @@ function openCard(key: string): void {
   foot.className = "foot";
   const go = button("", "", () => { if (sendNow) void sendOne(); else save(); });
   go.className = "send";
-  foot.append(sendNowToggle(go), go);
+  foot.append(sendNowToggle(go, field), go);
   box.append(field, foot);
   card.append(head, log, box);
   open = { key, card, log, field, replyId: uuid(), warned: false };

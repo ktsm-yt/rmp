@@ -84,6 +84,15 @@ describe("mark selection", () => {
     });
     vi.unstubAllGlobals();
   });
+
+  it("numbers a new mark after every mark, sent or not, when one was sent alone (@Claude) and left a gap", () => {
+    vi.stubGlobal("location", { href: "https://example.test/page" });
+    vi.stubGlobal("document", { title: "確認ページ" });
+    // Marks 1 and 2, then 2 sent alone (sent top 2), then 4, then 1 sent alone: 4 is left, the sent top is still 2.
+    expect(newAnnotation([{ kind: "text", displayNumber: 4 }], { kind: "range", text: "範囲" }, 2).displayNumber).toBe(5);
+    expect(newAnnotation([{ kind: "text", displayNumber: 1 }], { kind: "range", text: "範囲" }, 2).displayNumber).toBe(3);
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("draft and ticket timing", () => {
