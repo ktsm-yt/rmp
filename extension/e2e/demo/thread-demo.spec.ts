@@ -51,6 +51,7 @@ test("印の横で Claude と会話する", async ({}, testInfo) => {
     answer(ticket, 2, "要ります。前の段落の理由になっています。");
     await expect(card(2)).toBeVisible({ timeout: 10_000 });
     await narrate(page, "印 2 への返事は、印 2 のカードにだけ出ます。");
+    await card(2).getByRole("checkbox").uncheck();
     await card(2).locator("textarea").fill("なら残す。理由を一文足して");
     await card(2).locator("textarea").press("Enter");
     await expect(card(2).locator(".saved")).toContainText("未送信");
