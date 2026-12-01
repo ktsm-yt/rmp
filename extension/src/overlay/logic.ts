@@ -108,8 +108,10 @@ export function scrollOffset(axis: "x" | "y"): number {
 export function newAnnotation(
   annotations: Annotation[],
   annotation: Omit<Annotation, "displayNumber" | "url" | "title">,
+  /** The page's highest sent mark: new marks go on after it. */
+  sent = 0,
 ): Annotation {
-  return { ...annotation, displayNumber: annotations.length + 1, url: location.href, title: document.title };
+  return { ...annotation, displayNumber: sent + annotations.length + 1, url: location.href, title: document.title };
 }
 
 export type Clock = {
@@ -264,4 +266,46 @@ export function startPointWatch(
   };
   timer = clock.setTimeout(() => void check(), 3000);
   return { stop, poke: () => { if (!stopped) void check(); } };
+}
+
+/** The label of the reply box's checkbox: ticked, a reply goes to Claude at once (POST /reply); unticked
+ *  (the default), it is saved and sent with the next marks. The only place the word is written. */
+export const SEND_NOW_LABEL = "@Claude";
+
+/** A key in the reply box under a sent mark. Shift+Enter is a new line (null, the browser's own);
+ *  a key that commits a composition never saves or sends. */
+export function replyKey(event: { key: string; metaKey: boolean; ctrlKey?: boolean; shiftKey?: boolean;
+  isComposing: boolean; keyCode: number }, sendNow: boolean): "save" | "send-one" | "send-all" | null {
+  if (event.isComposing || event.keyCode === 229 || event.key !== "Enter") return null;
+  if (event.metaKey || event.ctrlKey === true) return sendNow ? "send-one" : "send-all";
+  return event.shiftKey ? null : "save";
+}
+
+/** Asks for the page's conversations every 3 s while the page is visible, for as long as the bar's script lives:
+ *  one ask at a time (a poke during one is kept for right after it), and a failed ask keeps what is shown. */
+export function startThreadWatch<T>(
+  ask: () => Promise<T | null>,
+  show: (value: T) => void,
+  clock: Clock & { hidden?: () => boolean } = window,
+): { stop: () => void; poke: () => void } {
+  let stopped = false, busy = false, again = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hidden = clock.hidden ?? (() => document.visibilityState === "hidden");
+  const check = async () => {
+    if (timer !== undefined) clock.clearTimeout(timer);
+    timer = undefined;
+    if (stopped) return;
+    if (busy) { again = true; return; }
+    if (!hidden()) {
+      busy = true;
+      try { const value = await ask(); if (value !== null && !stopped) show(value); }
+      catch { /* keep the last display */ }
+      busy = false;
+    }
+    if (stopped) return;
+    if (again) { again = false; void check(); return; }
+    timer = clock.setTimeout(() => void check(), 3000);
+  };
+  void check();
+  return { stop: () => { stopped = true; if (timer !== undefined) clock.clearTimeout(timer); }, poke: () => void check() };
 }

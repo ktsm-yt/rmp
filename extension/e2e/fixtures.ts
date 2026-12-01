@@ -191,6 +191,8 @@ export class RmpFixture {
   };
   mode: Mode = "now";
   rmvAvailable = true;
+  /** Another inbox to run (an older one, from main). */
+  inboxScript = join(root, "inbox/rmp-inbox.py");
 
   constructor(private readonly videoDir?: string) {}
 
@@ -278,7 +280,7 @@ export class RmpFixture {
       response.end();
     });
     await new Promise<void>((done) => this.rmv!.listen(rmvPort, "127.0.0.1", done));
-    this.inbox = spawn("python3", [join(root, "inbox/rmp-inbox.py"), "serve"], { env: this.env, stdio: "ignore" });
+    this.inbox = spawn("python3", [this.inboxScript, "serve"], { env: this.env, stdio: "ignore" });
     execFileSync("node", ["build.mjs", "--test"], {
       cwd: join(root, "extension"),
       env: { ...this.env, RMP_TEST_INBOX_PORT: String(inboxPort), RMP_TEST_RMV_PORT: String(rmvPort) },

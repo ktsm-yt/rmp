@@ -537,6 +537,50 @@ class ThreadFiles(unittest.TestCase):
         self.assertEqual([p.stem for p in (m.NEW / A).glob("*.json")], [t])
         self.assertEqual(m.load_thread(t)["marks"][0]["messages"], [])
 
+    def saved_reply(self, ticket, n=1, reply_id=None):
+        return {"kind": "reply", "displayNumber": n, "thread": ticket, "comment": "保存した返信",
+                "replyId": reply_id or str(uuid.uuid4()), "url": "https://example.com/p"}
+
+    def test_a_reply_that_cannot_be_added_puts_back_every_conversation(self):
+        m = self.mod
+        t1, _ = m.store(self.PAGE, "", m.new_thread(self.PAGE, ""))
+        t2, _ = m.store(self.PAGE, "", m.new_thread(self.PAGE, ""))
+        before = [(m.THREADS / f"{t}.json").read_text() for t in (t1, t2)]
+        real, calls = m.save_thread, []
+
+        def second_fails(ticket, data):
+            calls.append(ticket)
+            if ticket == t2:
+                raise OSError("disk full")
+            real(ticket, data)
+
+        m.save_thread = second_fails
+        send = [{**self.PAGE[0], "displayNumber": 2}, self.saved_reply(t1), self.saved_reply(t2)]
+        with self.assertRaises(OSError), m.thread_lock():
+            m.store(send, "", m.new_thread(send, ""), send[1:])
+        self.assertEqual(calls[1:], [t1, t2])  # the new conversation, then the 1st reply, then the failing 2nd
+        self.assertEqual([(m.THREADS / f"{t}.json").read_text() for t in (t1, t2)], before)
+        self.assertEqual(sorted(p.stem for p in m.THREADS.glob("*.json")), sorted([t1, t2]))  # no new conversation
+        self.assertEqual(sorted(p.stem for p in m.NEW.glob("*.json")), sorted([t1, t2]))  # no T3
+        self.assertEqual(list(m.NEW.glob(".*")), [])
+
+    def test_the_send_is_not_visible_while_its_replies_are_added(self):
+        m = self.mod
+        t1, _ = m.store(self.PAGE, "", m.new_thread(self.PAGE, ""))
+        real, seen = m.save_thread, []
+
+        def look(ticket, data):
+            seen.append(sorted(p.stem for p in m.NEW.glob("2*.json")))
+            real(ticket, data)
+
+        m.save_thread = look
+        send = [self.saved_reply(t1)]
+        with m.thread_lock():
+            t3, _ = m.store(send, "", m.new_thread(send, ""), send)
+        self.assertEqual(seen, [[t1]])  # only the append wrote, and T3 was not there yet
+        self.assertEqual(sorted(p.stem for p in m.NEW.glob("*.json")), sorted([t1, t3]))
+        self.assertEqual(m.load_thread(t1)["marks"][0]["messages"][0]["ticket"], t3)
+
     def test_served_only_moves_forward(self):
         m = self.mod
         t, _ = m.store(self.PAGE, "", m.new_thread(self.PAGE, ""))
@@ -1392,6 +1436,70 @@ class Server(unittest.TestCase):
         self.assertEqual(first, again)
         self.assertEqual(sorted(p.stem for p in (self.tmp / "inbox" / "new" / sid).glob("*.json")), sorted([t, first[1]["ticket"]]))
         self.assertEqual(len(self.threads(url)[0]["marks"][1]["messages"]), 1)
+
+    def saved(self, ticket, n, url, text="保存した返信", reply_id=None):
+        return {"kind": "reply", "displayNumber": n, "thread": ticket, "comment": text, "title": "題", "url": url,
+                "replyId": reply_id or str(uuid.uuid4())}
+
+    def test_a_saved_reply_rides_with_new_marks_into_its_own_conversation(self):
+        sid = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        url = self.url()
+        t = self.page_send(url, sid)
+        mark = {"displayNumber": 3, "kind": "dom", "comment": "新しい印", "title": "題", "url": url,
+                "element": {"selector": "#m3", "text": "t"}, "pageRect": {"x": 1, "y": 2, "width": 3, "height": 4}}
+        code, body = self.post("/done", [mark, self.saved(t, 2, url + "#x")], **{"X-RMP-To": sid})
+        self.assertEqual(code, 200)
+        t3 = body["ticket"]
+        self.assertEqual(sorted(p.stem for p in (self.tmp / "inbox" / "new" / sid).glob("*.json")), sorted([t, t3]))
+        got = {x["ticket"]: x for x in self.threads(url)}
+        self.assertEqual([m["n"] for m in got[t3]["marks"]], [3])  # the reply is no mark of the new conversation
+        self.assertEqual([(x["from"], x["text"]) for x in got[t]["marks"][1]["messages"]], [("user", "保存した返信")])
+        self.assertTrue(got[t]["marks"][1]["waiting"])
+        out = self.cli("read", "--session", sid).stdout
+        self.assertIn(f"=== {t3} (印 1 件・返信 1 件)", out)
+        self.assertIn(f"answer {t3} 3 <<'EOF' … EOF", out)
+        self.assertIn(f"印 2 への返信 (会話 {t})", out)
+        self.assertIn("あなた (印のコメント): コメント2", out)
+        self.assertIn("今回の返信 (あなた): 保存した返信", out)
+        self.assertIn(f"answer {t} 2 <<'EOF' … EOF", out)  # the conversation's own ticket, not T3
+        self.assertNotIn(f"answer {t3} 2", out)
+        # the same replyId sent again is not added twice
+        rid = json.loads((self.tmp / "inbox" / "read" / f"{t3}.json").read_text())[1]["replyId"]
+        self.assertEqual(self.post("/done", [self.saved(t, 2, url, reply_id=rid)])[0], 200)
+        self.assertEqual(len(self.threads(url)[0]["marks"][1]["messages"]), 1)
+
+    def test_a_send_of_replies_only_makes_no_conversation(self):
+        url = self.url()
+        t = self.page_send(url)
+        code, body = self.post("/done", [self.saved(t, 1, url), self.saved(t, 2, url, "二つ目")])
+        self.assertEqual(code, 200)
+        self.assertFalse(self.thr(f"{body['ticket']}.json").exists())
+        self.assertEqual([[x["text"] for x in m["messages"]] for m in self.threads(url)[0]["marks"]], [["保存した返信"], ["二つ目"]])
+
+    def test_saved_replies_are_checked(self):
+        url = self.url()
+        t = self.page_send(url)
+        ok = self.saved(t, 1, url)
+        for bad in ({"thread": "bad"}, {"replyId": "x"}, {"comment": ""}, {"comment": " \n"}, {"comment": "あ" * 4001},
+                    {"pageRect": {"x": 0, "y": 0, "width": 1, "height": 1}}, {"element": {"selector": "#a"}},
+                    {"url": "https://other.example/"}):
+            self.assertEqual(self.post("/done", [SEND[0], {**ok, **bad}])[0], 400, bad)
+        self.assertEqual(self.post("/done", [{k: v for k, v in ok.items() if k != "replyId"}])[0], 400)
+        self.assertEqual(self.post("/done", [{**ok, "comment": "あ" * 3999 + "😀"}])[0], 200)
+        self.assertEqual(self.threads(url)[0]["marks"][0]["messages"][0]["text"][-1], "😀")
+
+    def test_a_reply_to_a_closed_or_missing_mark_stays_in_the_send_only(self):
+        url = self.url()
+        t = self.page_send(url)
+        self.assertEqual(self.post("/threads/close", {"ticket": t, "n": 1, "url": url})[0], 200)
+        code, body = self.post("/done", [self.saved(t, 1, url, "閉じた印へ"), self.saved(t, 9, url, "無い印へ")])
+        self.assertEqual(code, 200)
+        self.assertEqual(self.threads(url)[0]["marks"][0]["messages"], [])  # mark 2 took nothing
+        out = self.cli("read", "--ticket", body["ticket"]).stdout
+        self.assertIn("今回の返信 (あなた): 閉じた印へ", out)
+        self.assertIn("今回の返信 (あなた): 無い印へ", out)
+        self.assertEqual(out.count("(この会話は閉じられています。返事はチャットに書く)"), 2)
+        self.assertNotIn(f"answer {t} 1", out)
 
     def test_an_answer_waiting_for_the_lock_while_the_last_mark_closes_does_not_bring_it_back(self):
         url = self.url()

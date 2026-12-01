@@ -985,10 +985,12 @@ def find_ticket(ticket):
     return None, None
 
 
-def store(annotations, sid, thread=None):
-    """(ticket, where). With thread, its conversation file is written first and removed again when the send
-    cannot be stored, so a stored send never lacks its conversation and no conversation is left without a send.
-    Raises OSError when nothing was stored."""
+def store(annotations, sid, thread=None, replies=()):
+    """(ticket, where). With thread, its conversation file is written first; with replies (the reply annotations
+    of this send), each is added to its conversation next; the send file is placed last, so `read` never sees it
+    before its conversations are written. When anything fails, the conversations are put back as they were and
+    the new one removed, and OSError is raised with nothing stored.
+    With thread or replies, the caller holds thread_lock() (taken before _TICKET_LOCK, never the other way)."""
     folder = NEW / sid if sid else NEW
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f".send-{os.getpid()}-{threading.get_ident()}.json"
@@ -997,11 +999,19 @@ def store(annotations, sid, thread=None):
     try:
         with _TICKET_LOCK:
             ticket = new_ticket()
-            if thread is not None:
-                save_thread(ticket, thread)
+            before = {}  # conversation ticket -> its text before this send added to it
             try:
+                if thread is not None:
+                    save_thread(ticket, thread)
+                for a in replies:
+                    add_saved_reply(a, ticket, before)
                 tmp.rename(folder / f"{ticket}.json")
             except OSError:
+                for base, text in before.items():
+                    try:
+                        (THREADS / f"{base}.json").write_text(text)
+                    except OSError:
+                        print(f"rmp-inbox: send {ticket} failed and conversation {base} could not be put back", file=sys.stderr)
                 if thread is not None:
                     drop_thread(ticket)
                 raise
@@ -1011,6 +1021,29 @@ def store(annotations, sid, thread=None):
     return ticket, f"new/{sid}" if sid else "new"
 
 
+def add_saved_reply(a, ticket, before):
+    """A reply saved on the page and sent with /done: added to mark displayNumber of conversation `thread`, unless
+    that mark is closed or gone or the reply is already there (it stays in the send either way)."""
+    base = a["thread"]
+    data = load_thread(base)
+    mark = next((m for m in data["marks"] if m.get("n") == a["displayNumber"] and not m.get("closed")), None) if data else None
+    if mark is None or any(x.get("replyId") == a["replyId"] for m in data["marks"] for x in m.get("messages") or []):
+        return
+    before.setdefault(base, (THREADS / f"{base}.json").read_text())
+    mark.setdefault("messages", []).append(
+        {"from": "user", "at": int(time.time() * 1000), "text": a["comment"], "ticket": ticket, "replyId": a["replyId"]})
+    save_thread(base, data)
+
+
+def replies_fit_their_pages(replies):
+    """False when a reply names a conversation of another page (the url is the sender's, set by the background)."""
+    for a in replies:
+        data = load_thread(a["thread"])
+        if data is not None and data.get("url") != page_url(a.get("url", "")):
+            return False
+    return True
+
+
 def valid_annotations(annotations):
     if not isinstance(annotations, list) or len(annotations) > 200:
         return False
@@ -1018,6 +1051,8 @@ def valid_annotations(annotations):
         if not isinstance(annotation, dict) or not isinstance(annotation.get("kind"), str):
             return False
         if not isinstance(annotation.get("displayNumber"), int) or isinstance(annotation["displayNumber"], bool):
+            return False
+        if annotation["kind"] == "reply" and not valid_reply(annotation):
             return False
         for key in ("comment", "text", "url", "title"):
             if key in annotation and not isinstance(annotation[key], str):
@@ -1044,6 +1079,15 @@ def valid_annotations(annotations):
             if key in annotation and (not isinstance(rect, dict) or any(not isinstance(rect.get(k), (int, float)) or isinstance(rect.get(k), bool) for k in ("x", "y", "width", "height"))):
                 return False
     return True
+
+
+def valid_reply(a):
+    """A reply saved beside a sent mark: which conversation and mark, its id, its words; never a mark of its own."""
+    text = a.get("comment")
+    return (isinstance(a.get("thread"), str) and bool(TICKET_RE.match(a["thread"]))
+            and isinstance(a.get("replyId"), str) and bool(UUID_RE.match(a["replyId"]))
+            and isinstance(text, str) and bool(text.strip()) and len(text) <= MAX_TEXT
+            and not any(key in a for key in ("pageRect", "image", "element")))
 
 
 def valid_parts(parts):
@@ -1108,6 +1152,7 @@ def drop_thread(ticket):
 def new_thread(annotations, sid):
     """The conversation for a send from a page, or None. Only the new extension adds pageRect (and not in PDFs),
     so sends from PDFs and from older extensions get none."""
+    annotations = [a for a in annotations if a.get("kind") != "reply"]  # replies go to their own conversations
     if not any("pageRect" in a for a in annotations):
         return None
     first = annotations[0]
@@ -1383,8 +1428,13 @@ class Handler(BaseHTTPRequestHandler):
         if not payload:
             self._reply(200, {"ticket": None, "where": None})
             return
+        replies = [a for a in payload if a["kind"] == "reply"]
         try:
-            ticket, where = store(payload, sid, new_thread(payload, sid))
+            with thread_lock():
+                if not replies_fit_their_pages(replies):
+                    self._reply(400)
+                    return
+                ticket, where = store(payload, sid, new_thread(payload, sid), replies)
         except OSError:
             self._reply(500)
             return
@@ -1393,7 +1443,8 @@ class Handler(BaseHTTPRequestHandler):
 
         def tell():
             target = f" → {session_label(sid)}" if sid else ""
-            notify(f"注釈 {count} 件を受信{target}。/rmp {ticket}")
+            of = f" (うち返信 {len(replies)} 件) " if replies else ""
+            notify(f"注釈 {count} 件{of}を受信{target}。/rmp {ticket}")
 
         threading.Thread(target=tell, daemon=True).start()
 
@@ -1474,23 +1525,24 @@ def answer_line(ticket, n):
     return f"    返事 (印の横に出す): python3 {Path(__file__).resolve()} answer {ticket} {flat(n)} <<'EOF' … EOF"
 
 
-def print_reply(f, first, note):
-    """A reply typed beside mark n: the conversation so far, then this reply."""
-    base, n = str(first.get("thread", "")), first.get("displayNumber")
-    print(f"=== {f.stem} 印 {flat(n)} への返信 (元 {flat(base)}){note} {flat(first.get('title', ''))}\n{flat(first.get('url', ''))}")
+def print_reply_body(stem, a, answer=True):
+    """One reply typed beside a mark: the conversation before this reply, the reply, and the answer line (always
+    the conversation's own ticket). Shared by /reply sends, replies sent with marks, and drafts."""
+    base, n = str(a.get("thread", "")), a.get("displayNumber")
     thread = load_thread(base) if TICKET_RE.match(base) else None
     mark = next((m for m in thread["marks"] if m.get("n") == n), None) if thread else None
     if mark:
         print(f"  これまでの会話 (印 {flat(n)}):")
         print(f"    あなた (印のコメント): {indented(mark.get('comment', ''))}")
         for x in mark.get("messages") or []:
-            if x.get("ticket") == f.stem:
+            if (x.get("replyId") == a["replyId"]) if a.get("replyId") else x.get("ticket") == stem:
                 break
             who = "Claude (前の返事)" if x.get("from") == "claude" else "あなた"
             print(f"    {who}: {indented(x.get('text', ''))}")
-    print(f"  今回の返信 (あなた): {indented(first.get('comment', ''))}")
+    print(f"  今回の返信 (あなた): {indented(a.get('comment', ''))}")
     if mark and not mark.get("closed"):
-        print(answer_line(base, n))
+        if answer:
+            print(answer_line(base, n))
     else:
         print("  (この会話は閉じられています。返事はチャットに書く)")
 
@@ -1498,13 +1550,21 @@ def print_reply(f, first, note):
 def print_send(f, note=""):
     anns = json.loads(f.read_text())
     first = anns[0] if anns else {}
-    if first.get("kind") == "reply":
-        print_reply(f, first, note)
+    if len(anns) == 1 and first.get("kind") == "reply":  # one reply sent from its card (/reply)
+        print(f"=== {f.stem} 印 {flat(first.get('displayNumber'))} への返信 (元 {flat(first.get('thread', ''))}){note} "
+              f"{flat(first.get('title', ''))}\n{flat(first.get('url', ''))}")
+        print_reply_body(f.stem, first)
         return
-    print(f"=== {f.stem} ({len(anns)} 件){note} {flat(first.get('title', ''))}\n{flat(first.get('url', ''))}")
+    replies = sum(a.get("kind") == "reply" for a in anns)
+    count = f"印 {len(anns) - replies} 件・返信 {replies} 件" if replies else f"{len(anns)} 件"
+    print(f"=== {f.stem} ({count}){note} {flat(first.get('title', ''))}\n{flat(first.get('url', ''))}")
     thread = load_thread(f.stem)
     open_marks = {m.get("n") for m in thread["marks"] if not m.get("closed")} if thread else set()
     for a in anns:
+        if a.get("kind") == "reply":
+            print(f"印 {flat(a.get('displayNumber'))} への返信 (会話 {flat(a.get('thread', ''))})")
+            print_reply_body(f.stem, a)
+            continue
         print(describe(a, f.stem))
         if a.get("displayNumber") in open_marks:
             print(answer_line(f.stem, a["displayNumber"]))
@@ -1697,7 +1757,11 @@ def read(args):
         annotations = draft.get("annotations", [])
         print(f"=== 下書き タブ {tab_id} ({len(annotations)} 件) {draft.get('title', '')}\n{draft.get('url', '')}")
         for annotation in annotations:
-            print(describe(annotation, f"draft-{tab_id}"))
+            if isinstance(annotation, dict) and annotation.get("kind") == "reply":
+                print(f"印 {flat(annotation.get('displayNumber'))} への返信 (会話 {flat(annotation.get('thread', ''))}、未送信)")
+                print_reply_body(f"draft-{tab_id}", annotation, answer=False)
+            else:
+                print(describe(annotation, f"draft-{tab_id}"))
         return
     if args and args[0] == "--ticket":
         ticket = args[1] if len(args) > 1 else ""

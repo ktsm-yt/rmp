@@ -12,9 +12,17 @@ export type PageMessage =
   | { type: "rmp:draft"; url: string; title: string; annotations: Annotation[] }
   | { type: "rmp:capture" }
   | { type: "rmp:status"; ticket: string }
-  | { type: "rmp:point"; ticket: string };
+  | { type: "rmp:point"; ticket: string }
+  // The page's conversations: the URL is the sender's own (sender.url), never one the page names.
+  | { type: "rmp:threads" }
+  | { type: "rmp:reply"; ticket: string; n: number; text: string; replyId: string }
+  | { type: "rmp:close"; ticket: string; n: number };
 
-const kinds = new Set(["dom", "range", "text", "pen", "capture"]);
+const kinds = new Set(["dom", "range", "text", "pen", "capture", "reply"]);
+/** A reply's words: 1–4000 characters (code points, as the inbox counts), not only blanks. */
+export const MAX_REPLY = 4000;
+export const replyText = (value: unknown) => typeof value === "string" && value.trim() !== "" && Array.from(value).length <= MAX_REPLY;
+const mark = (value: unknown) => Number.isInteger(value) && Number(value) >= 1;
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown) => typeof value === "string";
@@ -40,6 +48,10 @@ export function validAnnotations(value: unknown): value is Annotation[] {
     if (a.parts !== undefined && !(Array.isArray(a.parts) && a.parts.length <= 1000 && a.parts.every((part) =>
       record(part) && Number.isInteger(part.n) && text(part.kind) && text(part.text)))) return false;
     if (a.partsTotal !== undefined && !(Number.isInteger(a.partsTotal) && Number(a.partsTotal) >= 0)) return false;
+    if (a.pageRect !== undefined && !validRect(a.pageRect)) return false;
+    // A saved reply names its conversation and carries its words; it is no mark of its own.
+    if (a.kind === "reply" && !(isTicket(a.thread) && isSessionId(a.replyId) && replyText(a.comment) &&
+        a.pageRect === undefined && a.image === undefined && a.element === undefined)) return false;
     return true;
   });
 }
@@ -66,6 +78,10 @@ export function validMessage(
     case "rmp:draft": return text(value.url) && text(value.title) && validAnnotations(value.annotations);
     case "rmp:capture": return true;
     case "rmp:status": case "rmp:point": return isTicket(value.ticket);
+    case "rmp:threads": return true;
+    // replyId is a UUID like a session id (crypto.randomUUID).
+    case "rmp:reply": return isTicket(value.ticket) && mark(value.n) && replyText(value.text) && isSessionId(value.replyId);
+    case "rmp:close": return isTicket(value.ticket) && mark(value.n);
     default: return false;
   }
 }

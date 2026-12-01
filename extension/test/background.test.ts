@@ -242,3 +242,58 @@ describe("rmv first, then the inbox's own herdr delivery", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("conversations next to marks", () => {
+  const other = "22222222-2222-2222-2222-222222222222";
+  const T1 = "20261025-223344-111111", T2 = "20261025-223344-222222";
+  const page = { ...sender, url: "https://example.com/a#top" };
+  const reply = (thread: string, n: number) => ({ kind: "reply", displayNumber: n, thread, replyId: `0f3c5e4a-1111-4222-8333-44445555666${n}`, comment: "返信", url: "https://evil.example/" });
+  function withThreads(status = 200) {
+    const f = fixture();
+    const base = f.fetchImpl.getMockImplementation()!;
+    f.fetchImpl.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/threads")) return status === 200
+        ? new Response(JSON.stringify({ threads: [{ ticket: T1, title: "", sid, marks: [] }, { ticket: T2, title: "", sid: other, marks: [] }] }))
+        : new Response("", { status });
+      if (url.includes("/sessions?")) return new Response(JSON.stringify({ sessions: [sid, other].map((s) => ({ sid: s, name: "", cwd: "", updatedAt: 1, delivery: "next" })) }));
+      if (url.endsWith("/reply")) return new Response(JSON.stringify({ ticket: "20261025-223344-333333", sid: other, where: "new" }));
+      return base(url, init);
+    });
+    const dones = () => f.fetchImpl.mock.calls.filter(([url]) => url.endsWith("/done"))
+      .map(([, init]) => ({ to: (init!.headers as Record<string, string> | undefined)?.["X-RMP-To"] ?? null, annotations: JSON.parse(init!.body as string) }));
+    return { ...f, dones };
+  }
+  it("sends each saved reply to its own conversation's target: the bar's one rides along, others go separately", async () => {
+    const { background, dones } = withThreads();
+    const result = await background.handle({ type: "rmp:send", url: page.url, picked: { sid },
+      annotations: [reply(T1, 2), { kind: "dom", displayNumber: 3 }, reply(T2, 1)] }, page);
+    const sends = dones();
+    expect(sends).toHaveLength(2);
+    expect(sends[0].to).toBe(sid);
+    expect(sends[0].annotations.map((a: { kind: string }) => a.kind)).toEqual(["dom", "reply"]);
+    expect(sends[1].to).toBe(other);
+    expect(sends[1].annotations).toMatchObject([{ kind: "reply", thread: T2, url: "https://example.com/a" }]);
+    expect(result).toMatchObject({ kind: "sent", result: { reason: "stored" }, others: [{ replyIds: [reply(T2, 1).replyId], result: { reason: "stored" } }] });
+  });
+  it("a send of replies only needs no target pick and makes no main send", async () => {
+    const { background, dones } = withThreads();
+    const result = await background.handle({ type: "rmp:send", url: page.url, annotations: [reply(T2, 1)] }, page);
+    expect(result).toMatchObject({ kind: "sent", result: { reason: "empty" }, others: [{ result: { reason: "stored" } }] });
+    expect(dones().map((s) => s.to)).toEqual([other]);
+  });
+  it("sends nothing when the conversations cannot be read", async () => {
+    const { background, dones } = withThreads(500);
+    expect(await background.handle({ type: "rmp:send", url: page.url, picked: { sid }, annotations: [reply(T1, 1)] }, page))
+      .toMatchObject({ kind: "sent", result: { ok: false, reason: "inbox_error" } });
+    expect(dones()).toHaveLength(0);
+  });
+  it("asks the inbox with the sender's page, delivers a reply to its conversation's target, and reports an old inbox", async () => {
+    const { background, fetchImpl } = withThreads();
+    // "next" only comes from the session the inbox named (other); an unknown target would be 手で.
+    expect(await background.handle({ type: "rmp:reply", ticket: T2, n: 1, text: "続き", replyId: reply(T2, 1).replyId }, page))
+      .toMatchObject({ kind: "sent", result: { ok: true }, route: "next" });
+    const sent = fetchImpl.mock.calls.find(([url]) => url.endsWith("/reply"))!;
+    expect(JSON.parse(sent[1]!.body as string)).toMatchObject({ ticket: T2, n: 1, url: "https://example.com/a" });
+    expect(await withThreads(403).background.handle({ type: "rmp:threads" }, page)).toEqual({ threads: "unsupported" });
+  });
+});

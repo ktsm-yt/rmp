@@ -729,3 +729,35 @@ describe("inbox POST /deliver (今すぐ without rmv, herdr pane)", () => {
     expect(buildTargetList(result, null, null, false).options[0]?.delivery).toBe("now");
   });
 });
+
+describe("conversation endpoints", () => {
+  const T = "20261025-223344-123456";
+  it("fetchThreads: list, unsupported on 403, null otherwise", async () => {
+    const { fetchThreads } = await import("../src/inboxSend");
+    const ok = vi.fn(async () => new Response(JSON.stringify({ threads: [{ ticket: T, sid: "", title: "", marks: [] }] })));
+    expect(await fetchThreads("https://a/", { fetchImpl: ok as unknown as typeof fetch })).toHaveLength(1);
+    expect(JSON.parse((ok.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toEqual({ url: "https://a/" });
+    expect(await fetchThreads("x", { fetchImpl: (async () => new Response("", { status: 403 })) as typeof fetch })).toBe("unsupported");
+    expect(await fetchThreads("x", { fetchImpl: (async () => new Response("", { status: 404 })) as typeof fetch })).toBeNull();
+    expect(await fetchThreads("x", { fetchImpl: (async () => { throw new Error("down"); }) as typeof fetch })).toBeNull();
+  });
+  it("postReply: stored with its sid, refused, or uncertain on a timeout", async () => {
+    const { postReply } = await import("../src/inboxSend");
+    const body = { ticket: T, n: 1, text: "x", url: "u", replyId: "0f3c5e4a-1111-4222-8333-444455556666" };
+    const sid = "11111111-1111-1111-1111-111111111111";
+    expect(await postReply(body, { fetchImpl: (async () => new Response(JSON.stringify({ ticket: T, sid }))) as typeof fetch }))
+      .toEqual({ result: { ok: true, ticket: T, where: null, delivered: false, reason: "stored" }, sid });
+    expect((await postReply(body, { fetchImpl: (async () => new Response("", { status: 404 })) as typeof fetch })).result.reason).toBe("inbox_error");
+    expect((await postReply(body, { fetchImpl: (async () => { throw new DOMException("t", "TimeoutError"); }) as typeof fetch })).result.reason).toBe("inbox_timeout");
+  });
+  it("closeMark is true only on 200", async () => {
+    const { closeMark } = await import("../src/inboxSend");
+    expect(await closeMark({ ticket: T, n: 1, url: "u" }, { fetchImpl: (async () => new Response("{}")) as typeof fetch })).toBe(true);
+    expect(await closeMark({ ticket: T, n: 1, url: "u" }, { fetchImpl: (async () => new Response("", { status: 404 })) as typeof fetch })).toBe(false);
+  });
+  it("pageUrl drops only the fragment", async () => {
+    const { pageUrl } = await import("../src/inboxSend");
+    expect(pageUrl("https://a/b?c=1#d")).toBe("https://a/b?c=1");
+    expect(pageUrl(undefined)).toBe("");
+  });
+});

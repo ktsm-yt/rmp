@@ -3,6 +3,9 @@ import { validMessage } from "../src/messages";
 
 const sender = { id: "extension", tab: { id: 12, windowId: 3 }, frameId: 0 };
 const annotation = { kind: "dom", displayNumber: 1, element: { selector: "#target", text: "本文" } };
+const ticket = "20261025-223344-123456";
+const replyId = "0f3c5e4a-1111-4222-8333-444455556666";
+const reply = { kind: "reply", displayNumber: 2, thread: ticket, replyId, comment: "あ".repeat(3999) + "😀" };
 
 describe("runtime message boundary", () => {
   it.each([
@@ -15,6 +18,11 @@ describe("runtime message boundary", () => {
     { type: "rmp:status", ticket: "20261025-223344-123456" },
     { type: "rmp:point", ticket: "20261025-223344-123456" },
     { type: "rmp:send", url: "x", annotations: [{ ...annotation, parts: [{ n: 1, kind: "h2", text: "設定" }], partsTotal: 1 }] },
+    { type: "rmp:send", url: "x", annotations: [{ ...annotation, pageRect: { x: 1, y: 2, width: 3, height: 4 } }, reply] },
+    { type: "rmp:draft", url: "x", title: "", annotations: [reply] },
+    { type: "rmp:threads" },
+    { type: "rmp:reply", ticket, n: 1, text: "返信\n2 行目", replyId },
+    { type: "rmp:close", ticket, n: 1 },
   ])("accepts a known well-shaped message: $type", (message) => {
     expect(validMessage(message, sender, "extension")).toBe(true);
   });
@@ -32,6 +40,19 @@ describe("runtime message boundary", () => {
     { type: "rmp:send", url: "x", annotations: [{ ...annotation, parts: [{ n: "1", kind: "h2", text: "x" }] }] },
     { type: "rmp:send", url: "x", annotations: [{ ...annotation, parts: Array(1001).fill({ n: 1, kind: "a", text: "b" }) }] },
     { type: "rmp:send", url: "x", annotations: [{ ...annotation, partsTotal: -1 }] },
+    { type: "rmp:send", url: "x", annotations: [{ ...annotation, pageRect: { x: 1, y: "2", width: 3, height: 4 } }] },
+    { type: "rmp:send", url: "x", annotations: [{ ...reply, comment: "あ".repeat(4001) }] },
+    { type: "rmp:send", url: "x", annotations: [{ ...reply, comment: " \n" }] },
+    { type: "rmp:send", url: "x", annotations: [{ ...reply, thread: "x" }] },
+    { type: "rmp:send", url: "x", annotations: [{ ...reply, replyId: "x" }] },
+    { type: "rmp:send", url: "x", annotations: [{ ...reply, pageRect: { x: 1, y: 2, width: 3, height: 4 } }] },
+    { type: "rmp:send", url: "x", annotations: [{ ...reply, element: { selector: "#a" } }] },
+    { type: "rmp:reply", ticket, n: 0, text: "x", replyId },
+    { type: "rmp:reply", ticket, n: 1, text: "", replyId },
+    { type: "rmp:reply", ticket, n: 1, text: "あ".repeat(4001), replyId },
+    { type: "rmp:reply", ticket: "x", n: 1, text: "x", replyId },
+    { type: "rmp:reply", ticket, n: 1, text: "x", replyId: "x" },
+    { type: "rmp:close", ticket, n: "1" },
   ])("rejects malformed requests %#", (message) => {
     expect(validMessage(message, sender, "extension")).toBe(false);
   });

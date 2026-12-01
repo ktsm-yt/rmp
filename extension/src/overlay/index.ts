@@ -6,9 +6,11 @@ import {
 } from "./logic";
 import { Anchor } from "./anchor";
 import { collectParts, hidePoint, hidePointNotice, isPointed, pointHost, showPoint, showPointNotice } from "./point";
+import { addSent, afterSend, discardSaved, hideThreads, savedCount, savedReplies, sentTop, startThreads, threadHost } from "./thread";
 
 type SendReply = { kind: "pick"; list: TargetList } |
-  { kind: "sent"; result: InboxSendResult; route: "now" | "next" | "manual" | "pending" };
+  { kind: "sent"; result: InboxSendResult; route: "now" | "next" | "manual" | "pending";
+    others?: { replyIds: string[]; result: InboxSendResult; route: string }[] };
 const modeName: Record<Mode, string> = { element: "要素", pen: "📷" };
 const modeHint: Record<Mode, string> = {
   element: "クリックで注釈 · 文字をなぞると文字に注釈 · 余白か ⌥ でドラッグして囲む · ⌘ で細かく · Shift で複数",
@@ -243,6 +245,9 @@ class Overlay {
 
   async activate(): Promise<void> {
     if (this.active) return;
+    // The sent marks first, so new ones are numbered after them. The PDF viewer (an extension page) keeps none.
+    if (!location.protocol.endsWith("extension:")) await startThreads({ request, room: () => this.annotations.length + savedCount() < 200,
+      changed: () => { this.renderMarks(); this.draft(); }, sendAll: async () => { if (!this.active) await this.activate(); this.run(() => this.send()); } });
     this.active = true;
     this.attach();
     this.renderToolbar();
@@ -258,8 +263,9 @@ class Overlay {
     await this.initializing;
   }
 
-  // The shortcut / toolbar button only hides the bar so the page can be used; × in the bar is what drops the marks.
-  // ponytail: kept in memory, so a reload or another page loses them (the draft in the inbox stays).
+  // The shortcut / toolbar button only hides the bar so the page can be used; × in the bar is what drops the marks
+  // (and the replies saved in the cards; sent marks stay until ✓). ponytail: kept in memory, so a reload or another
+  // page loses the unsent ones (the draft in the inbox stays); sent marks come back from the inbox.
   hide(): void {
     // Strokes not yet made into a mark are dropped, as with Esc.
     if (this.mode === "pen") { this.shapes = []; this.setMode("element"); }
@@ -281,6 +287,7 @@ class Overlay {
     this.unfreeze();
     this.saveComment(true);
     this.annotations = [];
+    discardSaved();
     this.selected = [];
     this.elements.clear();
     this.ranges.clear();
@@ -322,14 +329,14 @@ class Overlay {
     await this.copyText(String(this.tabId), "タブ ID をコピーしました");
   }
 
-  private isOurs(event: Event): boolean { const path = event.composedPath(); return path.includes(this.host) || path.includes(pointHost); }
+  private isOurs(event: Event): boolean { const path = event.composedPath(); return path.includes(this.host) || path.includes(pointHost) || path.includes(threadHost); }
   // Presses the annotation mode leaves to the page: on our own bars, and on a part Claude framed.
   private passes(event: Event): boolean { return this.isOurs(event) || isPointed(event); }
   private point(event: MouseEvent): Point { return { x: event.clientX + scrollOffset("x"), y: event.clientY + scrollOffset("y") }; }
 
   private targetAt(x: number, y: number, smallest: boolean): Element | null {
     // pdf.js lays a link's transparent box over its text; the text under it is the target.
-    const targets = document.elementsFromPoint(x, y).filter((element) => element !== this.host && element !== pointHost &&
+    const targets = document.elementsFromPoint(x, y).filter((element) => element !== this.host && element !== pointHost && element !== threadHost &&
       !this.host.contains(element) && element !== document.documentElement && element !== document.body && !element.closest(PDF_LINKS));
     if (!smallest) {
       const top = targets[0];
@@ -514,7 +521,8 @@ class Overlay {
   }
 
   private onKey(event: KeyboardEvent): void {
-    if (!this.active) return;
+    // The reply box under a sent mark has its own keys (overlay/thread.ts): ⌘Enter there is not the bar's send.
+    if (!this.active || event.composedPath().includes(threadHost)) return;
     this.onCommandKey(event, true);
     const target = event.composedPath()[0];
     const inComment = target === this.editor;
@@ -569,9 +577,9 @@ class Overlay {
 
   private add(value: Omit<Annotation, "displayNumber" | "url" | "title">, extend = false): Annotation | null {
     if (this.sending || !this.active) return null;
-    if (this.annotations.length >= 200) { this.toast("注釈は200件までです。送ってから追加してください"); return null; }
+    if (this.annotations.length + savedCount() >= 200) { this.toast("注釈は200件までです。送ってから追加してください"); return null; }
     this.saveComment(!extend);
-    const annotation = newAnnotation(this.annotations, value);
+    const annotation = newAnnotation(this.annotations, value, sentTop());
     this.annotations.push(annotation);
     const anchor = annotation.displayRect && !this.paged() && Anchor.under(annotation.displayRect, (x, y) => this.targetAt(x, y, false));
     if (anchor) this.anchors.set(annotation, anchor);
@@ -579,7 +587,7 @@ class Overlay {
     if (extend && this.editor) this.updateComment();
     else this.openComment(annotation);
     this.renderMarks();
-    this.drafts.schedule(this.annotations);
+    this.draft();
     return annotation;
   }
 
@@ -669,7 +677,7 @@ class Overlay {
     this.placeMarks(rects);
     if (!this.raf && this.active && this.annotations.length) this.raf = requestAnimationFrame(this.follow);
     const count = this.shadow.querySelector(".rmp-count");
-    if (count) count.textContent = `注釈 ${this.annotations.length}`;
+    if (count) count.textContent = this.count();
     this.positionEditor();
   }
 
@@ -739,7 +747,7 @@ class Overlay {
     for (const annotation of this.annotations) {
       if (this.selected.includes(annotation.displayNumber)) annotation.comment = this.editor.value;
     }
-    this.drafts.schedule(this.annotations);
+    this.draft();
   }
 
   private saveComment(close: boolean): void {
@@ -767,11 +775,11 @@ class Overlay {
       }
     }
     this.annotations = this.annotations.filter((a) => !gone.has(a.displayNumber));
-    this.annotations.forEach((a, index) => { a.displayNumber = index + 1; });
+    this.annotations.forEach((a, index) => { a.displayNumber = sentTop() + index + 1; });
     this.selected = [];
     this.renderMarks();
     this.renderStrokes();
-    this.drafts.schedule(this.annotations);
+    this.draft();
   }
 
   private renderToolbar(): void {
@@ -793,7 +801,7 @@ class Overlay {
     }
     const count = document.createElement("span");
     count.className = "rmp-count";
-    count.textContent = `注釈 ${this.annotations.length}`;
+    count.textContent = this.count();
     this.toolbar.append(state, modes, count);
     const destination = this.picked ? this.picked.sid :
       this.list?.decision.action === "send" ? this.list.decision.to : null;
@@ -936,7 +944,7 @@ class Overlay {
     this.renderToolbar();
     const send = this.sendOnPick;
     this.sendOnPick = false;
-    if (send && this.annotations.length) return this.send();
+    if (send && (this.annotations.length || savedCount())) return this.send();
     await request({ type: "rmp:pick", url: location.href, sid });
     if (this.annotations.length) this.toast("宛先を決めました。⌘Enter か『送る』で送ります");
   }
@@ -945,22 +953,29 @@ class Overlay {
     if (this.sending || this.capturing) return;
     await this.finishPen();
     this.saveComment(true);
-    if (!this.annotations.length) { this.toast("注釈を付けてから送ってください"); return; }
+    if (!this.annotations.length && !savedCount()) { this.toast("注釈を付けてから送ってください"); return; }
     this.sending = true;
     this.renderToolbar();
     try {
-      const annotations = this.annotations.map(({ displayRect: _displayRect, ...annotation }) => annotation);
+      // Where each mark is now, so the sent mark is drawn there again (pageRect; not in the PDF viewer).
+      const viewer = "__rmpViewerCapture" in window;
+      const marks = this.annotations.map(({ displayRect: _displayRect, ...annotation }) =>
+        viewer ? annotation : { ...annotation, pageRect: this.rectOf(annotation) });
       // The PDF viewer's parts are pdf.js's own toolbar, not the document.
-      const parts = "__rmpViewerCapture" in window ? null : collectParts();
-      if (parts) annotations[0] = { ...annotations[0]!, parts: parts.list, partsTotal: parts.total };
+      const parts = viewer || !marks.length ? null : collectParts();
+      if (parts) marks[0] = { ...marks[0]!, parts: parts.list, partsTotal: parts.total };
+      const replies = savedReplies();
       const reply = await request<SendReply>({ type: "rmp:send", url: location.href,
-        annotations, picked: this.picked });
+        annotations: [...marks, ...replies], picked: this.picked });
       if (reply.kind === "pick") { this.sendOnPick = true; if (this.active) this.renderList(reply.list); return; }
+      afterSend(replies.map((r) => r.replyId!), reply);
+      if (reply.result.reason === "empty") return;
       if (!reply.result.ok) {
         this.toast(reply.result.reason === "inbox_timeout" ?
           "届いたか分からない。/rmp で確かめてから送り直す" : "送信できませんでした。注釈は残しています");
         return;
       }
+      if (!viewer && reply.result.ticket) addSent(reply.result.ticket, marks, this.annotations.map((a) => this.elements.get(a)));
       this.annotations = [];
       this.selected = [];
       this.elements.clear();
@@ -1003,12 +1018,13 @@ class Overlay {
     const hidden = [...this.shadow.querySelectorAll<HTMLElement>(".rmp-toolbar,.rmp-penbar,.rmp-list,.rmp-card,.rmp-toast,.rmp-hover,.rmp-note")];
     for (const element of hidden) element.style.visibility = "hidden";
     hidePoint(true);
+    hideThreads(true);
     try {
       await new Promise(requestAnimationFrame);
       await new Promise(requestAnimationFrame);
       const viewerCapture = (window as Window & { __rmpViewerCapture?: () => Promise<Screenshot> }).__rmpViewerCapture;
       return viewerCapture ? await viewerCapture() : await request<Screenshot>({ type: "rmp:capture" });
-    } finally { for (const element of hidden) element.style.visibility = ""; hidePoint(false); }
+    } finally { for (const element of hidden) element.style.visibility = ""; hidePoint(false); hideThreads(false); }
   }
 
   private async freeze(): Promise<void> {
@@ -1054,9 +1070,15 @@ class Overlay {
     for (const annotation of this.annotations) {
       if (this.selected.includes(annotation.displayNumber)) Object.assign(annotation, { focusLog: this.trail });
     }
-    this.drafts.schedule(this.annotations);
+    this.draft();
     this.toast("焦点の記録を取りました");
   }
+
+  // The bar's count: the saved replies are counted apart from the marks.
+  private count(): string {
+    return savedCount() ? `印 ${this.annotations.length} 件・返信 ${savedCount()} 件` : `注釈 ${this.annotations.length}`;
+  }
+  private draft(): void { this.drafts.schedule([...this.annotations, ...savedReplies()]); }
 
   private toast(text: string, copy?: string): void {
     const host = this.shadow.querySelector<HTMLElement>(".rmp-toasts") ?? document.createElement("div");
