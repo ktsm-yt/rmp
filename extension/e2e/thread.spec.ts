@@ -256,3 +256,72 @@ test("会話 4 /threads を知らない古い受信箱では、送ると印が�
     rmp.inboxScript = old;
   });
 });
+
+test("会話 5 最初のコメント欄: @Claude の ⌘Enter はその印だけを今送り、他の印・書きかけ・保存した返信・注釈モードは残り、返事が来ても打っている欄を動かさない", async () => {
+  await withFixture(async (rmp) => {
+    const page = await rmp.open();
+    const overlay = page.locator("#rmp-overlay-root");
+    const tabId = await rmp.tabId(page);
+    await dragRange(page, 100, 100);
+    await overlay.locator("textarea").fill("一つ目");
+    await rmp.send(page);
+    const ticket = await rmp.ticket();
+    answer(rmp, ticket, 1, "返事です");
+    await expect(card(page, 1)).toBeVisible({ timeout: 8_000 });
+    await card(page, 1).locator("textarea").fill("保存した返信");
+    await card(page, 1).locator("textarea").press("Enter");
+    await expect(card(page, 1).locator(".saved")).toContainText("未送信");
+    await card(page, 1).getByRole("button", { name: "畳む" }).click();
+
+    // Mark 2 is left half-written; mark 3's comment box has the reply box's @Claude, unticked, and ⌘Enter sends it alone.
+    await dragRange(page, 300, 175);
+    await overlay.locator("textarea").fill("書きかけの印");
+    await dragRange(page, 120, 260);
+    const box = overlay.getByRole("group", { name: "注釈 3 のコメント欄" });
+    await expect(box.locator(".rmp-card-foot label")).toHaveText("@Claude");
+    await expect(box.getByRole("checkbox")).not.toBeChecked();
+    await expect(box.locator(".rmp-primary")).toHaveText("保存");
+    await box.getByRole("checkbox").check();
+    await expect(box.locator(".rmp-primary")).toHaveText("↑ 送る");
+    await box.locator("textarea").fill("ここだけ先に聞きたい");
+    await box.locator("textarea").press("Meta+Enter");
+    await expect.poll(() => rmp.tickets()).toHaveLength(2);
+    const one = (await rmp.tickets()).find((value) => value !== ticket)!;
+    const sent = await rmp.annotations(one);
+    expect(sent).toHaveLength(1);
+    expect(sent).toMatchObject([{ displayNumber: 3, comment: "ここだけ先に聞きたい" }]);
+    await expect(tag(page, 3)).toBeVisible({ timeout: 8_000 });
+    await expect(overlay.locator(".rmp-toolbar")).toBeVisible();
+    await expect(overlay.locator(".rmp-mark")).toHaveCount(1);
+    await expect(overlay.locator(".rmp-toolbar")).toContainText("印 1 件・返信 1 件");
+    await expect.poll(() => rmp.read(["--draft", String(tabId)])).toContain(`印 1 への返信 (会話 ${ticket}、未送信)`);
+    expect(rmp.read(["--draft", String(tabId)])).toContain("書きかけの印");
+
+    // Typing in mark 2's comment box: mark 3's answer marks its tag, opens no card, and the caret stays.
+    await overlay.getByRole("button", { name: "注釈 2 のコメント" }).click();
+    const comment = overlay.locator("textarea");
+    await expect(comment).toHaveValue("書きかけの印");
+    await comment.press("End");
+    await page.keyboard.type("の続き");
+    answer(rmp, one, 3, "三への返事");
+    await expect(tag(page, 3)).toHaveClass(/answered/, { timeout: 8_000 });
+    await expect(card(page, 3)).toBeHidden();
+    await page.keyboard.type("も");
+    await expect(comment).toHaveValue("書きかけの印の続きも");
+    await expect(comment).toBeFocused();
+    await rmp.screenshot(page, "thread-5");
+
+    // Typing in mark 1's reply box: an answer to mark 3 neither closes it nor takes its words.
+    await comment.press("Enter");
+    await tag(page, 1).click();
+    await expect(card(page, 1).locator(".saved")).toContainText("保存した返信");
+    const field = card(page, 1).locator("textarea");
+    await field.fill("打ちかけの返信");
+    answer(rmp, one, 3, "三への二通目");
+    await page.waitForTimeout(4_000);  // past the next ask of /threads (every 3 s)
+    await expect(card(page, 1)).toBeVisible();
+    await expect(field).toHaveValue("打ちかけの返信");
+    await expect(field).toBeFocused();
+    await expect(card(page, 3)).toBeHidden();
+  });
+});

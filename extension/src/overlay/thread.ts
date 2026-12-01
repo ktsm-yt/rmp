@@ -65,7 +65,7 @@ let saved: Saved[] = [];
 const live = new Map<string, Element>();
 const answers = new Map<string, number>();
 const status = new Map<string, { text: string; copy?: string }>();
-// One checkbox for every card of the page, never stored: each page load starts unticked (save, send with the marks).
+// One choice for every box of the page (the cards' reply boxes, the bar's comment box), never stored: each page load starts unticked (save, send with the marks).
 let sendNow = false;
 let open: { key: string; card: HTMLElement; log: HTMLElement; field: HTMLTextAreaElement; replyId: string; warned: boolean } | null = null;
 let watch: { stop: () => void; poke: () => void } | undefined;
@@ -174,10 +174,38 @@ function show(value: Thread[] | null, initial: boolean): void {
     if (!initial && count > (answers.get(key) ?? 0)) arrived = key;
     answers.set(key, count);
   }
-  // A new answer opens its card (one at a time), unless a reply is being written in the open one.
-  if (arrived && arrived !== open?.key && !open?.field.value.trim()) openCard(arrived);
+  // A new answer opens its card (one at a time), unless a reply is being written in the open one or the user is typing
+  // elsewhere (the bar's comment box, a field of the page): then only the tag's dot tells, and the caret stays.
+  if (arrived && arrived !== open?.key && !open?.field.value.trim() && !typingElsewhere()) openCard(arrived);
   render();
 }
+
+function typingElsewhere(): boolean {
+  let at = document.activeElement;
+  while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+  // A checkbox or a button has no caret (selectionStart is null): the @Claude box is not typing.
+  return at !== open?.field && (at instanceof HTMLTextAreaElement || (at instanceof HTMLInputElement && at.selectionStart !== null) ||
+    (at instanceof HTMLElement && at.isContentEditable));
+}
+
+/** The @Claude checkbox for a box whose button `go` saves (unticked) or sends now (ticked). Every box's checkbox
+ *  (a card's reply box, the bar's comment box) shows the one choice of the page. */
+const toggles = new Set<{ check: HTMLInputElement; caption: () => void }>();
+export function sendNowToggle(go: HTMLButtonElement): HTMLLabelElement {
+  const label = document.createElement("label"), check = document.createElement("input");
+  check.type = "checkbox";
+  check.checked = sendNow;
+  const caption = () => { go.textContent = sendNow ? "↑ 送る" : "保存"; go.setAttribute("aria-label", go.textContent); };
+  check.onchange = () => {
+    sendNow = check.checked;
+    for (const t of toggles) if (t.check.isConnected || t.check === check) { t.check.checked = sendNow; t.caption(); } else toggles.delete(t);
+  };
+  caption();
+  toggles.add({ check, caption });
+  label.append(check, SEND_NOW_LABEL);
+  return label;
+}
+export const isSendNow = () => sendNow;
 
 function rectOf(thread: Thread, mark: ThreadMark): Rect | undefined {
   let element = live.get(keyOf(thread.ticket, mark.n));
@@ -264,17 +292,9 @@ function openCard(key: string): void {
   });
   const foot = document.createElement("div");
   foot.className = "foot";
-  const label = document.createElement("label");
-  const check = document.createElement("input");
-  check.type = "checkbox";
-  check.checked = sendNow;
   const go = button("", "", () => { if (sendNow) void sendOne(); else save(); });
   go.className = "send";
-  const caption = () => { go.textContent = sendNow ? "↑ 送る" : "保存"; go.setAttribute("aria-label", go.textContent); };
-  check.onchange = () => { sendNow = check.checked; caption(); };
-  caption();
-  label.append(check, SEND_NOW_LABEL);
-  foot.append(label, go);
+  foot.append(sendNowToggle(go), go);
   box.append(field, foot);
   card.append(head, log, box);
   open = { key, card, log, field, replyId: uuid(), warned: false };

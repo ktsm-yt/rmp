@@ -6,7 +6,7 @@ import {
 } from "./logic";
 import { Anchor } from "./anchor";
 import { collectParts, hidePoint, hidePointNotice, isPointed, pointHost, showPoint, showPointNotice } from "./point";
-import { addSent, afterSend, discardSaved, hideThreads, savedCount, savedReplies, sentTop, startThreads, threadHost } from "./thread";
+import { addSent, afterSend, discardSaved, hideThreads, isSendNow, savedCount, savedReplies, sendNowToggle, sentTop, startThreads, threadHost } from "./thread";
 
 type SendReply = { kind: "pick"; list: TargetList } |
   { kind: "sent"; result: InboxSendResult; route: "now" | "next" | "manual" | "pending";
@@ -94,7 +94,8 @@ class Overlay {
   private picked: { sid: string | null } | undefined;
   // Only the list a ⌘Enter opened ("which session?") sends on a pick; picking from the chip just sets the destination,
   // so more marks can still be added before sending.
-  private sendOnPick = false;
+  // The marks a send waits to send once a target is picked: all (true) or the ones of a comment box's @Claude.
+  private sendOnPick: boolean | Annotation[] = false;
   private readonly watches = new Set<() => void>();
   // Waiting for Claude to point at a sent page's part. Kept past × and hiding the bar: the answer comes later.
   private readonly pointWatches = new Set<{ stop: () => void; poke: () => void }>();
@@ -124,7 +125,7 @@ class Overlay {
     this.shadow.innerHTML = `<style>
       :host{all:initial!important;position:static!important}
       *,*::before,*::after{box-sizing:border-box}
-      button,textarea,span,strong{font:13px/1.4 system-ui,-apple-system,"Hiragino Sans",sans-serif}
+      button,textarea,span,strong,label{font:13px/1.4 system-ui,-apple-system,"Hiragino Sans",sans-serif}
       button{cursor:pointer;border:1px solid #e4e4e7;border-radius:8px;padding:6px 11px;background:#fff;color:#18181b;white-space:nowrap}
       button:hover{background:#f4f4f5}
       button:focus-visible,textarea:focus-visible{outline:2px solid #60a5fa;outline-offset:2px}
@@ -166,6 +167,8 @@ class Overlay {
       .rmp-card textarea{display:block;width:100%;min-height:64px;padding:8px 10px;border:1px solid #e4e4e7;border-radius:10px;background:#fafafa;color:#18181b;resize:vertical}
       .rmp-card textarea:focus{outline:none;border-color:#e5484d;background:#fff;box-shadow:0 0 0 3px #e5484d26}
       .rmp-card-foot{margin-top:10px}
+      .rmp-card-foot label{display:flex;align-items:center;gap:6px;color:#3f3f46;cursor:pointer}
+      .rmp-card-foot .rmp-primary{min-width:72px}
       .rmp-toasts{position:fixed;z-index:2147483647;right:12px;bottom:12px;display:flex;flex-direction:column;align-items:end;gap:6px;max-width:calc(100vw - 24px)}
       .rmp-toast{max-width:100%;padding:10px 14px;background:#18181b;color:#fff;border-radius:10px;box-shadow:0 6px 20px #00000033;font:13px system-ui,sans-serif;white-space:pre-wrap}
       .rmp-toast button{margin-left:8px}
@@ -548,6 +551,7 @@ class Overlay {
     else if (action === "pen-finish") this.run(() => this.finishPen(true));
     else if (action === "pen-undo") { this.shapes.pop(); this.renderStrokes(); }
     else if (action === "pen-cancel") this.cancelPen();
+    else if (action === "send" && inComment && isSendNow()) this.sendSelected();
     else if (action === "send") { this.saveComment(true); this.run(() => this.send()); }
   }
 
@@ -703,9 +707,10 @@ class Overlay {
     newline.textContent = "Shift+Enter で改行";
     const remove = this.button("削除", async () => this.deleteSelected());
     remove.classList.add("rmp-danger");
-    const save = this.button("保存", async () => this.saveComment(true));
+    // @Claude as in a card's reply box: ticked, its button and ⌘Enter send this mark alone, now.
+    const save = this.button("保存", async () => { if (isSendNow()) this.sendSelected(); else this.saveComment(true); });
     save.classList.add("rmp-primary");
-    foot.append(newline, remove, save);
+    foot.append(sendNowToggle(save), newline, remove, save);
     const field = document.createElement("textarea");
     field.dataset.rmpComment = "true";
     field.setAttribute("aria-label", "コメント");
@@ -753,6 +758,13 @@ class Overlay {
   private saveComment(close: boolean): void {
     this.updateComment();
     if (close && this.editor) { this.editor = null; this.card?.remove(); this.card = null; this.renderMarks(); }
+  }
+
+  // The comment box's marks alone; the other marks, their comments and the saved replies stay for the next send.
+  private sendSelected(): void {
+    const chosen = this.annotations.filter((a) => this.selected.includes(a.displayNumber));
+    this.saveComment(true);
+    if (chosen.length) this.run(() => this.send(chosen));
   }
 
   // Esc: close the comment and deselect; a selected mark that still has no comment is dropped.
@@ -944,30 +956,31 @@ class Overlay {
     this.renderToolbar();
     const send = this.sendOnPick;
     this.sendOnPick = false;
-    if (send && (this.annotations.length || savedCount())) return this.send();
+    if (send && (this.annotations.length || savedCount())) return this.send(send === true ? undefined : send.filter((a) => this.annotations.includes(a)));
     await request({ type: "rmp:pick", url: location.href, sid });
     if (this.annotations.length) this.toast("宛先を決めました。⌘Enter か『送る』で送ります");
   }
 
-  private async send(): Promise<void> {
+  private async send(only?: Annotation[]): Promise<void> {
     if (this.sending || this.capturing) return;
     await this.finishPen();
     this.saveComment(true);
-    if (!this.annotations.length && !savedCount()) { this.toast("注釈を付けてから送ってください"); return; }
+    const chosen = only ?? this.annotations;
+    if (!chosen.length && (only || !savedCount())) { this.toast("注釈を付けてから送ってください"); return; }
     this.sending = true;
     this.renderToolbar();
     try {
       // Where each mark is now, so the sent mark is drawn there again (pageRect; not in the PDF viewer).
       const viewer = "__rmpViewerCapture" in window;
-      const marks = this.annotations.map(({ displayRect: _displayRect, ...annotation }) =>
+      const marks = chosen.map(({ displayRect: _displayRect, ...annotation }) =>
         viewer ? annotation : { ...annotation, pageRect: this.rectOf(annotation) });
       // The PDF viewer's parts are pdf.js's own toolbar, not the document.
       const parts = viewer || !marks.length ? null : collectParts();
       if (parts) marks[0] = { ...marks[0]!, parts: parts.list, partsTotal: parts.total };
-      const replies = savedReplies();
+      const replies = only ? [] : savedReplies();
       const reply = await request<SendReply>({ type: "rmp:send", url: location.href,
         annotations: [...marks, ...replies], picked: this.picked });
-      if (reply.kind === "pick") { this.sendOnPick = true; if (this.active) this.renderList(reply.list); return; }
+      if (reply.kind === "pick") { this.sendOnPick = only ?? true; if (this.active) this.renderList(reply.list); return; }
       afterSend(replies.map((r) => r.replyId!), reply);
       if (reply.result.reason === "empty") return;
       if (!reply.result.ok) {
@@ -975,13 +988,11 @@ class Overlay {
           "届いたか分からない。/rmp で確かめてから送り直す" : "送信できませんでした。注釈は残しています");
         return;
       }
-      if (!viewer && reply.result.ticket) addSent(reply.result.ticket, marks, this.annotations.map((a) => this.elements.get(a)));
-      this.annotations = [];
+      if (!viewer && reply.result.ticket) addSent(reply.result.ticket, marks, chosen.map((a) => this.elements.get(a)));
+      const gone = new Set(chosen);
+      for (const annotation of gone) for (const kept of [this.elements, this.ranges, this.anchors, this.inks]) kept.delete(annotation);
+      this.annotations = this.annotations.filter((a) => !gone.has(a));
       this.selected = [];
-      this.elements.clear();
-      this.ranges.clear();
-      this.anchors.clear();
-      this.inks.clear();
       this.renderMarks();
       this.renderStrokes();
       const ticket = reply.result.ticket;
@@ -990,7 +1001,7 @@ class Overlay {
       else if (reply.route === "now" && reply.result.via === "codex") this.toast("今すぐ: Codex のキューに積みました");
       else this.toast(reply.route === "now" ? "今すぐ: 届けました" : reply.route === "next" ?
         "次の入力で知らせます" : reply.route === "pending" ? "配送の返事を待っています。60秒後に未読なら手で届けられます" : "受信箱に保存しました");
-      await this.drafts.clear();
+      if (only) this.draft(); else await this.drafts.clear();
       if (ticket && this.active) {
         const stop = startDeliveryWatch(ticket, reply.route, (value) => request({ type: "rmp:status", ticket: value }),
           () => this.toast("読まれた"), (text, success) => this.copyText(text, success), window, runtime);

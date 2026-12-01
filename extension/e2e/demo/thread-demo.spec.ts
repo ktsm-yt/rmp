@@ -6,7 +6,8 @@ import { dragRange, RmpFixture } from "../fixtures.js";
 import { initNarration, narrate } from "./narrate.js";
 
 // 条件 1〜3 を順になぞる録画: 送った印が残り、Claude の返事 (`answer`、ここでは spec が打つ) が印の横に出て、
-// 返信は @Claude ですぐ送るか、保存して次の送信と一緒に届き、再読み込みしても戻る。
+// 返信は @Claude ですぐ送るか、保存して次の送信と一緒に届き、最初のコメント欄の @Claude はその印だけをすぐ送り、
+// 再読み込みしても戻る。
 test.skip(!process.env.DEMO_NARRATE, "DEMO_NARRATE=1 の時だけ録画する");
 const root = resolve("..");
 
@@ -61,6 +62,23 @@ test("印の横で Claude と会話する", async ({}, testInfo) => {
     await overlay.locator("textarea").press("Meta+Enter");
     await expect.poll(() => rmp.tickets()).toHaveLength(3);
     await narrate(page, "次に送る時、新しい印と一緒に 1 通で届きます。");
+
+    // The bar's comment box has the same @Claude: ticked, ⌘Enter sends that mark alone; the other unsent mark stays.
+    const before = await rmp.tickets();
+    await dragRange(page, 40, 340);
+    await overlay.locator("textarea").fill("ここは、あとでまとめて送る");
+    await dragRange(page, 40, 470);
+    await narrate(page, "最初のコメント欄にも @Claude があります。");
+    await overlay.getByRole("checkbox").check();
+    await overlay.locator("textarea").fill("ここだけ先に聞きたい");
+    await overlay.locator("textarea").press("Meta+Enter");
+    await expect.poll(() => rmp.tickets()).toHaveLength(4);
+    await expect(overlay.locator(".rmp-mark")).toHaveCount(1);
+    await narrate(page, "この印だけがすぐ届き、もう一つの印は残ったままです。");
+    const alone = (await rmp.tickets()).find((value) => !before.includes(value))!;
+    answer(alone, 5, "先に答えます。ここは前の段落と同じ意味です。");
+    await expect(card(5)).toBeVisible({ timeout: 10_000 });
+    await narrate(page, "その返事も、印の横に出ます。");
 
     await page.reload();
     await rmp.trigger(page);
