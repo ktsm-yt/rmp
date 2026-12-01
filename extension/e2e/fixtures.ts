@@ -410,8 +410,9 @@ export class RmpFixture {
   }
 
   async tickets(sid = sids[0]): Promise<string[]> {
+    // Not the inbox's half-written .send-<pid>-<thread>.json, which it renames to <ticket>.json.
     try {
-      return (await readdir(join(this.inboxRoot, "new", sid))).filter((value) => value.endsWith(".json")).map((value) => value.slice(0, -5));
+      return (await readdir(join(this.inboxRoot, "new", sid))).filter((value) => value.endsWith(".json") && !value.startsWith(".")).map((value) => value.slice(0, -5));
     } catch {
       return [];
     }

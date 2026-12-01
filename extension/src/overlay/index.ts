@@ -543,7 +543,8 @@ class Overlay {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (action === "list") { this.handleListKey(event); return; }
-    if (this.sending) return;
+    // A held ⌘Enter repeats: after @Claude sent one mark the box is gone, and a repeat would send all the rest.
+    if (this.sending || (action === "send" && event.repeat)) return;
     if (action === "mode" || action === "mode-back") this.setMode(nextMode(this.mode, action === "mode" ? 1 : -1));
     else if (action === "save") this.saveComment(true);
     else if (action === "cancel") this.cancel();

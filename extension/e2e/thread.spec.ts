@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { dragRange, RmpFixture } from "./fixtures.js";
+import { dragRange, RmpFixture, sids } from "./fixtures.js";
 
 test.setTimeout(150_000);
 const root = resolve("..");
@@ -326,5 +326,30 @@ test("会話 5 最初のコメント欄: @Claude の ⌘Enter はその印だけ
     await expect(field).toHaveValue("打ちかけの返信");
     await expect(field).toBeFocused();
     await expect(card(page, 3)).toBeHidden();
+  });
+});
+
+test("会話 6 @Claude の ⌘Enter を押したままにしても、1 つ送った後の繰り返しのキーで残りの印を送らない", async () => {
+  await withFixture(async (rmp) => {
+    const page = await rmp.open();
+    const overlay = page.locator("#rmp-overlay-root");
+    await dragRange(page, 100, 100);
+    await overlay.locator("textarea").fill("書きかけの印");
+    await dragRange(page, 300, 175);
+    const box = overlay.getByRole("group", { name: "注釈 2 のコメント欄" });
+    await box.locator("textarea").fill("これだけ");
+    await box.getByRole("checkbox").check();
+    await box.locator("textarea").focus();
+    await page.keyboard.press("Meta+Enter");
+    await overlay.locator(`.rmp-list button[data-sid="${sids[0]}"]`).click();
+    await expect.poll(() => rmp.tickets(), { timeout: 15_000 }).toHaveLength(1);
+    await expect(overlay.locator(".rmp-mark")).toHaveCount(1, { timeout: 15_000 });
+    await expect(overlay.locator(".rmp-toolbar")).not.toContainText("送信中", { timeout: 15_000 });
+    // The OS's auto-repeat of the still-held ⌘Enter, after the comment box has closed.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 4, autoRepeat: true });
+    await page.waitForTimeout(3_000);
+    expect(await rmp.tickets()).toHaveLength(1);
+    await expect(overlay.locator(".rmp-mark")).toHaveCount(1);
   });
 });
