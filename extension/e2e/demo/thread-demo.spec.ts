@@ -36,7 +36,7 @@ test("印の横で Claude と会話する", async ({}, testInfo) => {
     const ticket = await rmp.ticket();
     await narrate(page, "送った印はページに残ります。");
 
-    answer(ticket, 1, ["言い回しの案を 3 つ出します。", "1. 設定を開いて、通知の欄で切り替えます。", "2. 通知は設定の中にあります。".repeat(4), "3. 迷ったら 1 を選んでください。".repeat(4)].join("\n"));
+    answer(ticket, 1, ["言い回しの案を 3 つ出します。", "1. 設定を開いて、通知の欄で切り替えます。", "2. 通知は設定の中にあります。".repeat(5), "3. 迷ったら 1 を選んでください。".repeat(5)].join("\n"));
     await expect(card(1)).toBeVisible({ timeout: 10_000 });
     await narrate(page, "Claude の返事は、その印の横に出ます。");
     await card(1).getByRole("checkbox").check();
