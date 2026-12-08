@@ -1,7 +1,7 @@
 import type { InboxSendResult, TargetList } from "../inboxSend";
 import type { Annotation, PointResult, Rect } from "../types";
 import {
-  DraftDebouncer, cueText, documentRect, keyAction, manualToast, newAnnotation, nextMode, rangeText, scrollOffset,
+  DraftDebouncer, cueText, documentRect, keyAction, manualToast, newAnnotation, nextMode, rangeText, rowBadge, scrollOffset,
   selectMark, selectorFor, startDeliveryWatch, startPointWatch, type Mode,
 } from "./logic";
 import { Anchor } from "./anchor";
@@ -915,12 +915,12 @@ class Overlay {
       menu.append(why);
     }
     for (const option of list.options) {
-      const row = this.button(`${option.label} [${routeName(option.delivery)}] ${option.folder} ${option.reason ?? ""} ${option.head}`,
+      const row = this.button(`${option.label}${rowBadge(option.delivery)} ${option.folder} ${option.reason ?? ""} ${option.head}`,
         () => this.pick(option.sid));
       row.dataset.sid = option.sid;
       menu.append(row);
     }
-    const none = this.button("宛先なし [手で]", () => this.pick(null));
+    const none = this.button(`宛先なし${rowBadge("manual")}`, () => this.pick(null));
     menu.append(none);
     this.shadow.append(menu);
     const highlight = list.decision.action === "pick" ? list.decision.highlight : list.decision.to;

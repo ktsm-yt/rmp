@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DraftDebouncer, cueText, keyAction, manualToast, newAnnotation, nextMode, rangeText, replyKey, selectMark, selectorFor, startDeliveryWatch, startPointWatch, startThreadWatch, startTicketWatch } from "../src/overlay/logic.js";
+import { DraftDebouncer, cueText, keyAction, manualToast, rowBadge, newAnnotation, nextMode, rangeText, replyKey, selectMark, selectorFor, startDeliveryWatch, startPointWatch, startThreadWatch, startTicketWatch } from "../src/overlay/logic.js";
 
 const key = (over: Partial<Parameters<typeof keyAction>[0]> = {}) => keyAction({
   key: "Enter", metaKey: false, isComposing: false, keyCode: 13, isTrusted: true, inComment: false, listOpen: false, ...over,
@@ -266,6 +266,14 @@ describe("ticket watcher cancellation", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(write.mock.calls).toEqual([[[]]]);
     vi.useRealTimers();
+  });
+});
+
+describe("target list badge", () => {
+  it("leaves a row that arrives by itself bare and tells the others to read it with /rmp", () => {
+    expect(rowBadge("now")).toBe("");
+    expect(rowBadge("next")).toBe(" [/rmp で受信]");
+    expect(rowBadge("manual")).toBe(" [/rmp で受信]");
   });
 });
 

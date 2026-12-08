@@ -121,9 +121,11 @@ test("3 配送: now、次の入力、手で、409 と timeout を区別する", 
     await expect(overlay.locator(".rmp-toast")).toContainText("次の入力", { timeout: 15_000 });
     await dragRange(page, 360, 260);
     await overlay.locator(".rmp-chip").click();
+    // rmv is off, so the session's row waits for the next input: it carries the /rmp badge, not 次の入力.
+    await expect(overlay.locator(`.rmp-list button[data-sid="${sids[0]}"]`)).toContainText("[/rmp で受信]");
     // Headless Chromium lets the extension write the clipboard even without the permission, so the
     // copy-failure toast cannot be produced with real input here; this checks the manual route.
-    await overlay.getByRole("button", { name: "宛先なし [手で]" }).click();
+    await overlay.getByRole("button", { name: "宛先なし [/rmp で受信]" }).click();
     await overlay.getByRole("button", { name: "送る", exact: true }).click();
     await expect(overlay.locator(".rmp-toast")).toContainText("手で: コピーしました", { timeout: 15_000 });
     expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^\/rmp \d{8}-\d{6}-\d{6}$/);

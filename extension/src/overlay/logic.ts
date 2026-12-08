@@ -225,6 +225,11 @@ const MANUAL_WHY: Record<string, string> = {
   inbox_deliver_error: "受信箱が herdr の pane に打ち込めなかった",
 };
 
+/** The badge on a row of the target list: none when the send arrives by itself, else what the user types to read it. */
+export function rowBadge(delivery: string): string {
+  return delivery === "now" ? "" : " [/rmp で受信]";
+}
+
 export function manualToast(deliver?: string): string {
   const why = deliver ? MANUAL_WHY[deliver] : undefined;
   return why ? `手で: ${why}ためコピーしました` : "手で: コピーしました";
