@@ -42,7 +42,7 @@ rmp は、注釈を手元の受信箱 (`127.0.0.1`) に置くだけにして、�
 3. **宛先を選んで送る**
    `⌘Enter` または『送る』を押します。宛先を決めずに送ると一覧が出るので、送りたい Claude Code の行を選びます。
    - **herdr や rmv を使っている場合**: 『Send』でその会話へ `/rmp <ticket>` が届きます（rmv は、下の『rmv と連携する』の設定を済ませた時）。
-   - **通常のターミナルだけで使っている場合**: hook を入れていれば『次の入力』で届きます（すぐ読みたい時は、会話で `/rmp` と打ってください）。hook を入れていない時は『手で』になり、コピーされた `/rmp <ticket>` を Claude Code の入力欄に貼ってください。
+   - **通常のターミナルだけで使っている場合**: hook を入れていれば『次の入力』になり、次にその会話で何か打った時に、Claude が赤ペンが届いていると知らせます。読ませるには、会話で `/rmp` と打ってください。hook を入れていない時は『手で』になり、コピーされた `/rmp <ticket>` を Claude Code の入力欄に貼ってください。
 4. **Claude Code で読む**
    会話で `/rmp` による読み取りが実行されると既読になり、ページに『読まれた』と出ます。読んだ注釈は受信箱の `new/` から `read/` に移ります。
 
@@ -81,7 +81,7 @@ rmp は、注釈を手元の受信箱 (`127.0.0.1`) に置くだけにして、�
 送信後は、次の 3 つのいずれかで会話へ知らせます。
 
 - **Send**: rmv か受信箱（herdr の pane）が会話へ打ち込みます（宛先の入力欄に書きかけがある時や、許可・質問の返事を待っている時は打ち込まず、『手で』に回します）。
-- **次の入力**: Claude Code の hook が次の入力時に知らせます。
+- **次の入力**: Claude Code の hook が次の入力時に知らせます（届くのは知らせだけです。注釈は、会話で `/rmp` と打つと読まれます）。
 - **手で**: コピーした `/rmp <ticket>` を自分で入力欄に貼ります。
 
 ### 印の横で Claude と会話する
@@ -125,21 +125,37 @@ pdf.js を更新する時は `extension/scripts/vendor-pdfjs.sh <版>` を叩き
 
 ## 仕組み
 
-送った注釈は受信箱に溜まり、会話へは 3 本のどれかで届きます。
+送った注釈は受信箱に溜まり、会話で `/rmp` が実行された時に読まれます。`/rmp` が実行されるまでの道は 3 本です。
 
 ```mermaid
-flowchart LR
-  ext[rmp 拡張] -- 注釈を置く --> inbox[(受信箱<br>~/.rmp-inbox/new)]
-  ext -- Send: /ext/deliver --> rmv[rmv]
-  rmv -- 端末に /rmp ticket を打つ --> cc[Claude Code の会話]
-  ext -- Send (rmv が届けない時): /deliver --> inbox
-  cc -- point: この番号に赤枠を --> inbox
-  ext -- /point を 3 秒ごとに見て赤枠を出す --> inbox
-  inbox -- herdr の pane に /rmp ticket を打つ --> cc
-  ext -. 次の入力: hook が知らせる .-> cc
-  ext -. 手で: /rmp ticket をコピー .-> cc
-  cc -- /rmp skill が read --> inbox
-  inbox -- 既読に移す --> read[(read/)]
+sequenceDiagram
+  participant U as あなた
+  participant E as rmp 拡張
+  participant R as rmv
+  participant I as 受信箱
+  participant C as Claude Code の会話
+  U->>E: 『送る』を押す
+  E->>I: 注釈を置く (~/.rmp-inbox/new)
+  Note over U,C: Send (herdr の pane か、rmv とつないだ端末の会話)
+  E->>R: /ext/deliver
+  R->>C: 端末に /rmp ticket を打つ
+  E->>I: rmv が届けない時は /deliver
+  I->>C: herdr の pane に /rmp ticket を打つ
+  Note over U,C: 次の入力 (hook を入れた会話)
+  U->>C: 別の用件を何か打つ
+  C->>I: hook が未読を聞く
+  I-->>C: 「あなた宛ての赤ペン N 件」とだけ返す
+  C-->>U: 返事の最後に 1 行で知らせる
+  U->>C: /rmp と打つ
+  Note over U,C: 手で (それ以外の会話と、宛先なし)
+  E-->>U: /rmp ticket をコピー
+  U->>C: 貼る
+  Note over U,C: どの道でも、注釈を読むのは /rmp
+  C->>I: /rmp skill が read
+  I->>I: new/ から read/ へ移す (既読)
+  Note over U,C: 場所を示してもらう時
+  C->>I: point (この番号に赤枠を)
+  E->>I: /point を 3 秒ごとに見て赤枠を出す
 ```
 
 会話で `/rmp` と打つと、自分宛ての注釈を読みます。送信後に出る `/rmp <ticket>` を貼ると、その 1 件だけを読みます。手で読むときは次のコマンドです。
@@ -193,7 +209,7 @@ cd extension && npm ci && npm run build
 
 ブラウザでの読み込み方は、上の『Claude Code に入れてもらう（おすすめ）』の 1〜3 と同じです（選ぶフォルダは clone した場所の `extension/dist` です）。
 
-`install.sh` の最後に、Claude Code の hook の設定（任意）が表示されます。`~/.claude/settings.json` に貼ると、送った注釈が次の入力で会話に届きます。スクリプトは `settings.json` を書き換えません。
+`install.sh` の最後に、Claude Code の hook の設定（任意）が表示されます。`~/.claude/settings.json` に貼ると、赤ペンが届いていることを、次の入力の時に Claude が知らせます（注釈を読むのは `/rmp` と打った時です）。スクリプトは `settings.json` を書き換えません。
 
 外すときは `bash inbox/install.sh uninstall` を実行します。受け取った注釈 (`~/.rmp-inbox`) は残ります。
 
