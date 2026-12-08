@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DraftDebouncer, cueText, keyAction, manualToast, newAnnotation, nextMode, rangeText, replyKey, selectMark, selectorFor, startDeliveryWatch, startPointWatch, startThreadWatch, startTicketWatch } from "../src/overlay/logic.js";
+import { DraftDebouncer, cueText, keyAction, manualToast, rowBadge, newAnnotation, nextMode, rangeText, replyKey, selectMark, selectorFor, startDeliveryWatch, startPointWatch, startThreadWatch, startTicketWatch } from "../src/overlay/logic.js";
 
 const key = (over: Partial<Parameters<typeof keyAction>[0]> = {}) => keyAction({
   key: "Enter", metaKey: false, isComposing: false, keyCode: 13, isTrusted: true, inComment: false, listOpen: false, ...over,
@@ -188,7 +188,7 @@ describe("draft and ticket timing", () => {
     expect(copy).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(copy).toHaveBeenCalledTimes(1);
-    expect(copy).toHaveBeenLastCalledWith("/rmp 20261025-010101-000001", "手で: 未読のためコピーしました");
+    expect(copy).toHaveBeenLastCalledWith("/rmp 20261025-010101-000001", "未読のため /rmp をコピーしました。会話に貼ると読めます");
     const readCopy = vi.fn();
     startDeliveryWatch("20261025-010101-000002", "pending", async () => "read", vi.fn(), readCopy, globalThis);
     const nowCopy = vi.fn();
@@ -263,12 +263,20 @@ describe("ticket watcher cancellation", () => {
   });
 });
 
+describe("target list badge", () => {
+  it("leaves a row that arrives by itself bare and tells the others to read it with /rmp", () => {
+    expect(rowBadge("now")).toBe("");
+    expect(rowBadge("next")).toBe(" [/rmp で受信]");
+    expect(rowBadge("manual")).toBe(" [/rmp で受信]");
+  });
+});
+
 describe("manual copy toast", () => {
   it("says why rmv did not type the ticket, and stays short when there is no reason", () => {
-    expect(manualToast("draft")).toBe("手で: 宛先の入力欄に書きかけがあるためコピーしました");
+    expect(manualToast("draft")).toBe("入力欄に書きかけがあるため打ち込まず、/rmp をコピーしました。会話に貼ると読めます");
     expect(manualToast("stale")).toContain("別の会話");
-    expect(manualToast(undefined)).toBe("手で: コピーしました");
-    expect(manualToast("rmv_timeout")).toBe("手で: コピーしました");
+    expect(manualToast(undefined, "20261208-102030-000001")).toBe("/rmp 20261208-102030-000001 をコピーしました。会話に貼ると読めます");
+    expect(manualToast("rmv_timeout")).toBe("/rmp をコピーしました。会話に貼ると読めます");
   });
 });
 

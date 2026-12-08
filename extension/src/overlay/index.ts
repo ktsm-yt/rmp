@@ -1,7 +1,7 @@
 import type { InboxSendResult, TargetList } from "../inboxSend";
 import type { Annotation, PointResult, Rect } from "../types";
 import {
-  DraftDebouncer, cueText, documentRect, keyAction, manualToast, newAnnotation, nextMode, rangeText, scrollOffset,
+  DraftDebouncer, SENT_NEXT, SENT_NOW, cueText, documentRect, keyAction, manualToast, newAnnotation, nextMode, rangeText, rowBadge, scrollOffset,
   selectMark, selectorFor, startDeliveryWatch, startPointWatch, type Mode,
 } from "./logic";
 import { Anchor } from "./anchor";
@@ -18,7 +18,6 @@ const modeHint: Record<Mode, string> = {
 };
 // Clicking a bold word or link inside a paragraph marks the paragraph (⌘ still picks the smallest element).
 const BLOCKS = "p,li,h1,h2,h3,h4,h5,h6,td,th,blockquote,dt,dd,figcaption";
-const routeName = (route: string) => route === "now" ? "今すぐ" : route === "next" ? "次の入力" : "手で";
 type Point = { x: number; y: number };
 // Drawn icons, not text glyphs: ↶ came out thin and small in some fonts.
 const ICONS = {
@@ -819,8 +818,8 @@ class Overlay {
     const destination = this.picked ? this.picked.sid :
       this.list?.decision.action === "send" ? this.list.decision.to : null;
     const option = this.list?.options.find((s) => s.sid === destination);
-    const chip = this.button(option ? `宛先: ${option.label} [${routeName(option.delivery)}]` :
-      this.picked?.sid === null ? "宛先なし [手で]" : "宛先を選ぶ", () => this.openTargets());
+    const chip = this.button(option ? `宛先: ${option.label}` :
+      this.picked?.sid === null ? "宛先なし" : "宛先を選ぶ", () => this.openTargets());
     chip.className = "rmp-chip";
     this.toolbar.append(this.button("タブ ID", () => this.copyTabId()), chip);
     const send = this.button("送る", () => this.send());
@@ -915,12 +914,12 @@ class Overlay {
       menu.append(why);
     }
     for (const option of list.options) {
-      const row = this.button(`${option.label} [${routeName(option.delivery)}] ${option.folder} ${option.reason ?? ""} ${option.head}`,
+      const row = this.button(`${option.label}${rowBadge(option.delivery)} ${option.folder} ${option.reason ?? ""} ${option.head}`,
         () => this.pick(option.sid));
       row.dataset.sid = option.sid;
       menu.append(row);
     }
-    const none = this.button("宛先なし [手で]", () => this.pick(null));
+    const none = this.button(`宛先なし${rowBadge("manual")}`, () => this.pick(null));
     menu.append(none);
     this.shadow.append(menu);
     const highlight = list.decision.action === "pick" ? list.decision.highlight : list.decision.to;
@@ -997,9 +996,9 @@ class Overlay {
       this.renderMarks();
       this.renderStrokes();
       const ticket = reply.result.ticket;
-      if (reply.route === "manual" && ticket) await this.copyText(cueText(ticket), manualToast(reply.result.deliver));
-      else this.toast(reply.route === "now" ? "今すぐ: 届けました" : reply.route === "next" ?
-        "次の入力で知らせます" : reply.route === "pending" ? "配送の返事を待っています。60秒後に未読なら手で届けられます" : "受信箱に保存しました");
+      if (reply.route === "manual" && ticket) await this.copyText(cueText(ticket), manualToast(reply.result.deliver, ticket));
+      else this.toast(reply.route === "now" ? SENT_NOW : reply.route === "next" ?
+        SENT_NEXT : reply.route === "pending" ? "配送の返事を待っています。60秒後に未読なら手で届けられます" : "受信箱に保存しました");
       if (only) this.draft(); else await this.drafts.clear();
       if (ticket && this.active) {
         const stop = startDeliveryWatch(ticket, reply.route, (value) => request({ type: "rmp:status", ticket: value }),
