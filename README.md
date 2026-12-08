@@ -80,7 +80,7 @@ rmp は、注釈を手元の受信箱 (`127.0.0.1`) に置くだけにして、�
 
 送った後の届き方は、行によって 2 通りです。
 
-- **何も付いていない行（すぐ届く）**: rmv か受信箱（herdr の pane）が会話へ `/rmp <ticket>` を打ち込みます（宛先の入力欄に書きかけがある時や、許可・質問の返事を待っている時は打ち込みません。その時は、会話で `/rmp` と打ってください）。
+- **何も付いていない行**: 送るとすぐ、rmv か受信箱（herdr の pane）が会話へ `/rmp <ticket>` を打ち込みます（宛先の入力欄に書きかけがある時や、許可・質問の返事を待っている時は打ち込みません。その時は、会話で `/rmp` と打ってください）。
 - **『/rmp で受信』の行**: 会話には何も打ち込まれません。その会話で `/rmp` と打つと読まれます。Claude Code の hook を入れていると、次にその会話で何か打った時に、Claude が赤ペンが届いていると知らせます（届くのは知らせだけです）。『宛先なし』で送った分は、どの会話の `/rmp` でも読めます。
 
 ### 印の横で Claude と会話する
@@ -124,21 +124,22 @@ pdf.js を更新する時は `extension/scripts/vendor-pdfjs.sh <版>` を叩き
 
 ## 仕組み
 
-送った注釈は受信箱に溜まり、会話で `/rmp` が実行された時に読まれます。すぐ届く行では rmv か受信箱が `/rmp <ticket>` を打ち込み、『/rmp で受信』の行ではあなたが `/rmp` と打ちます。
+送った注釈は受信箱に溜まり、会話で `/rmp` が実行された時に読まれます。何も付いていない宛先には rmv か受信箱が `/rmp <ticket>` を打ち込み、『/rmp で受信』の宛先ではあなたが `/rmp` と打ちます。
 
 ```mermaid
 flowchart LR
-  ext[rmp 拡張] -- 注釈を置く --> inbox[(受信箱<br>~/.rmp-inbox/new)]
-  ext -- すぐ届く行: /ext/deliver --> rmv[rmv]
+  user[User] -- 『送る』を押す --> ext[rmp 拡張]
+  ext -- 注釈を置く --> inbox[(受信箱<br>~/.rmp-inbox/new)]
+  ext -- 打ち込みを頼む: /ext/deliver --> rmv[rmv]
   rmv -- 端末に /rmp ticket を打つ --> cc[Claude Code の会話]
-  ext -- すぐ届く行 (rmv が届けない時): /deliver --> inbox
-  cc -- point: この番号に赤枠を --> inbox
-  ext -- /point を 3 秒ごとに見て赤枠を出す --> inbox
+  ext -- rmv が届けない時: /deliver --> inbox
   inbox -- herdr の pane に /rmp ticket を打つ --> cc
-  you[あなた] -. 『/rmp で受信』の行: /rmp と打つ .-> cc
-  cc -. hook: 未読があるかを聞く (知らせだけ) .-> inbox
+  inbox -. hook: 通知 .-> cc
+  user -. 『/rmp で受信』の時: /rmp と打つ .-> cc
   cc -- /rmp skill が read --> inbox
   inbox -- 既読に移す --> read[(read/)]
+  cc -- point: この番号に赤枠を --> inbox
+  ext -- /point を 3 秒ごとに見て赤枠を出す --> inbox
 ```
 
 誰がいつ何をするかを順に追った図は [docs/flow.md](docs/flow.md) にあります（開発者向け）。
