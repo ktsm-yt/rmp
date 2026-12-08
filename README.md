@@ -129,18 +129,20 @@ pdf.js を更新する時は `extension/scripts/vendor-pdfjs.sh <版>` を叩き
 ```mermaid
 flowchart LR
   user[User] -- 『送る』を押す --> ext[rmp 拡張]
-  ext -- 注釈を置く --> inbox[(受信箱<br>~/.rmp-inbox/new)]
-  inbox -- herdr の pane に /rmp ticket を打つ --> cc[Claude Code の会話]
+  ext == 注釈を置く ==> inbox[(受信箱<br>~/.rmp-inbox/new)]
+  inbox -- "herdr の pane に /rmp ticket を打つ (合図)" --> cc[Claude Code の会話]
   inbox -. hook: 通知 .-> cc
-  cc -- /rmp skill が read --> inbox
+  inbox == /rmp skill が注釈を読む ==> cc
   inbox -- 既読に移す --> read[(read/)]
   cc -- point: この番号に赤枠を --> inbox
   ext -- /point を 3 秒ごとに見て赤枠を出す --> inbox
   ext -- rmv が届けない時: /deliver --> inbox
-  user -. 『/rmp で受信』の時: /rmp と打つ .-> cc
+  user -. "『/rmp で受信』の時: /rmp と打つ (合図)" .-> cc
   ext -- 打ち込みを頼む: /ext/deliver --> rmv[rmv]
-  rmv -- 端末に /rmp ticket を打つ --> cc
+  rmv -- "端末に /rmp ticket を打つ (合図)" --> cc
 ```
+
+太い線が注釈の通り道です。`/rmp` を打つ線は合図で、注釈そのものは運びません。
 
 誰がいつ何をするかを順に追った図は [docs/flow.md](docs/flow.md) にあります（開発者向け）。
 
