@@ -3,7 +3,7 @@
 import type { Annotation, Rect, Thread, ThreadMark } from "../types";
 import { SEND_NOW_LABEL, SENT_NEXT, SENT_NOW, cueText, manualToast, replyKey, scrollOffset, startThreadWatch } from "./logic";
 
-type Sent = { result: { ok: boolean; reason: string; ticket: string | null; via?: string; runtime?: string; deliver?: string };
+type Sent = { result: { ok: boolean; reason: string; ticket: string | null; via?: string; deliver?: string };
   route: string; others?: (Sent & { replyIds: string[] })[] };
 type Saved = { replyId: string; ticket: string; n: number; text: string };
 type Hooks = { request: <T>(message: object) => Promise<T>; sendAll: () => Promise<void>; changed: () => void; room: () => boolean };
@@ -157,12 +157,11 @@ export function afterSend(ids: string[], sent: Sent): void {
 function routeText(sent: Sent): { text: string; copy?: string } {
   const { result, route } = sent;
   if (!result.ok) return { text: result.reason === "inbox_timeout" ? "届いたか分からない。/rmp で確かめてから送り直す" : "送れませんでした。未送信のまま残しています" };
-  const cue = result.ticket ? cueText(result.ticket, result.runtime) : "";
-  if (route === "now") return { text: result.via === "codex" ? "今すぐ: Codex のキューに積みました" : SENT_NOW };
+  const cue = result.ticket ? cueText(result.ticket) : "";
+  if (route === "now") return { text: SENT_NOW };
   if (route === "next") return { text: SENT_NEXT };
   if (route === "pending") return { text: "配送の返事を待っています", copy: cue || undefined };
-  const codex = result.runtime === "codex";
-  return { text: codex ? `${manualToast(result.deliver, undefined, "codex")} (${cue})` : manualToast(result.deliver, result.ticket ?? undefined), copy: cue || undefined };
+  return { text: manualToast(result.deliver, result.ticket ?? undefined), copy: cue || undefined };
 }
 
 function show(value: Thread[] | null, initial: boolean): void {
@@ -403,7 +402,7 @@ async function sendOne(): Promise<void> {
       current.field.value = "";
       current.replyId = uuid();
       if (result.copy && sent.route !== "pending") {
-        await navigator.clipboard.writeText(result.copy).then(() => status.set(current.key, { text: sent.result.runtime === "codex" ? `手で: ${result.copy} をコピー済み` : result.text }), () => {});
+        await navigator.clipboard.writeText(result.copy).then(() => status.set(current.key, { text: result.text }), () => {});
       }
     }
   } catch (error) {

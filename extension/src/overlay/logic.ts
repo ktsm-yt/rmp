@@ -189,12 +189,9 @@ export function startTicketWatch(
   return stop;
 }
 
-/** What the user pastes to hand a send over: `/rmp <ticket>` for Claude Code. Codex has no /rmp command, so it gets
- *  a sentence pointing at the rmp skill's instructions (the same words rmv queues). */
-export function cueText(ticket: string, runtime?: string): string {
-  return runtime === "codex"
-    ? `rmp で赤ペンの注釈が届きました (チケット ${ticket})。~/.claude/skills/rmp/SKILL.md の手順で、このチケットの注釈を読んでください。`
-    : `/rmp ${ticket}`;
+/** What the user pastes to hand a send over: `/rmp <ticket>` for Claude Code. */
+export function cueText(ticket: string): string {
+  return `/rmp ${ticket}`;
 }
 
 export function startDeliveryWatch(
@@ -204,11 +201,9 @@ export function startDeliveryWatch(
   onRead: () => void,
   copyText: (text: string, success: string) => Promise<void> | void,
   clock: Clock = window,
-  runtime?: string,
 ): () => void {
   return startTicketWatch(ticket, status, onRead, () => {
-    if (route === "pending") void copyText(cueText(ticket, runtime),
-      runtime === "codex" ? "手で: 未読のためコピーしました" : `未読のため /rmp をコピーしました。${PASTE}`);
+    if (route === "pending") void copyText(cueText(ticket), `未読のため /rmp をコピーしました。${PASTE}`);
   }, clock);
 }
 
@@ -222,7 +217,7 @@ const MANUAL_WHY: Record<string, string> = {
   not_enabled: "rmv がこの拡張からの打ち込みを受け付けていない",
   unknown_session: "rmv がこの会話を知らない",
   rmv_unreachable: "rmv が動いていない",
-  rmv_error: "rmv がエラーを返した (Codex ならキューに積めなかった)",
+  rmv_error: "rmv がエラーを返した",
   inbox_deliver_error: "受信箱が herdr の pane に打ち込めなかった",
 };
 
@@ -238,10 +233,8 @@ export const SENT_NEXT = "受信箱に置きました。会話で /rmp と打つ
 const PASTE = "会話に貼ると読めます";
 
 /** After a send copied for the user to paste: what was copied, why it was not typed in, and what to do. */
-export function manualToast(deliver?: string, ticket?: string, runtime?: string): string {
+export function manualToast(deliver?: string, ticket?: string): string {
   const why = deliver ? MANUAL_WHY[deliver] : undefined;
-  // ponytail: Codex keeps its old words (it copies a sentence, not /rmp) until its row and toasts are decided.
-  if (runtime === "codex") return why ? `手で: ${why}ためコピーしました` : "手で: コピーしました";
   // 1-A as approved: the draft case says 入力欄 without 宛先の; the other reasons keep MANUAL_WHY's words.
   const said = deliver === "draft" ? "入力欄に書きかけがある" : why;
   return said ? `${said}ため打ち込まず、/rmp をコピーしました。${PASTE}` : `/rmp${ticket ? ` ${ticket}` : ""} をコピーしました。${PASTE}`;

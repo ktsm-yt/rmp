@@ -189,12 +189,6 @@ describe("draft and ticket timing", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(copy).toHaveBeenCalledTimes(1);
     expect(copy).toHaveBeenLastCalledWith("/rmp 20261025-010101-000001", "未読のため /rmp をコピーしました。会話に貼ると読めます");
-    const codexCopy = vi.fn();
-    startDeliveryWatch("20261025-010101-000004", "pending", async () => "new", vi.fn(), codexCopy, globalThis, "codex");
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(codexCopy).toHaveBeenLastCalledWith(cueText("20261025-010101-000004", "codex"), "手で: 未読のためコピーしました");
-    expect(cueText("20261025-010101-000004", "codex")).toContain("~/.claude/skills/rmp/SKILL.md");
-    expect(cueText("20261025-010101-000004", "codex")).not.toContain("/rmp 2026");
     const readCopy = vi.fn();
     startDeliveryWatch("20261025-010101-000002", "pending", async () => "read", vi.fn(), readCopy, globalThis);
     const nowCopy = vi.fn();
@@ -283,9 +277,6 @@ describe("manual copy toast", () => {
     expect(manualToast("stale")).toContain("別の会話");
     expect(manualToast(undefined, "20261208-102030-000001")).toBe("/rmp 20261208-102030-000001 をコピーしました。会話に貼ると読めます");
     expect(manualToast("rmv_timeout")).toBe("/rmp をコピーしました。会話に貼ると読めます");
-    // Codex copies a sentence, not /rmp: its words stay as they were.
-    expect(manualToast("draft", "20261208-102030-000001", "codex")).toBe("手で: 宛先の入力欄に書きかけがあるためコピーしました");
-    expect(manualToast(undefined, "20261208-102030-000001", "codex")).toBe("手で: コピーしました");
   });
 });
 
