@@ -113,12 +113,12 @@ test("3 配送: now、次の入力、手で、409 と timeout を区別する", 
     const overlay = page.locator("#rmp-overlay-root");
     await dragRange(page);
     await rmp.send(page);
-    await expect(overlay.locator(".rmp-toast")).toContainText("今すぐ", { timeout: 15_000 });
+    await expect(overlay.locator(".rmp-toast")).toContainText("届けました", { timeout: 15_000 });
     expect(rmp.calls).toContain("deliver");
     rmp.rmvAvailable = false;
     await dragRange(page, 280, 180);
     await rmp.send(page);
-    await expect(overlay.locator(".rmp-toast")).toContainText("次の入力", { timeout: 15_000 });
+    await expect(overlay.locator(".rmp-toast")).toContainText("受信箱に置きました。会話で /rmp と打つと読めます", { timeout: 15_000 });
     await dragRange(page, 360, 260);
     await overlay.locator(".rmp-chip").click();
     // rmv is off, so the session's row waits for the next input: it carries the /rmp badge, not 次の入力.
@@ -127,7 +127,7 @@ test("3 配送: now、次の入力、手で、409 と timeout を区別する", 
     // copy-failure toast cannot be produced with real input here; this checks the manual route.
     await overlay.getByRole("button", { name: "宛先なし [/rmp で受信]" }).click();
     await overlay.getByRole("button", { name: "送る", exact: true }).click();
-    await expect(overlay.locator(".rmp-toast")).toContainText("手で: コピーしました", { timeout: 15_000 });
+    await expect(overlay.locator(".rmp-toast")).toContainText("をコピーしました。会話に貼ると読めます", { timeout: 15_000 });
     expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^\/rmp \d{8}-\d{6}-\d{6}$/);
     await expect(overlay.locator(".rmp-toolbar")).not.toContainText("送信中", { timeout: 15_000 });
     rmp.rmvAvailable = true;
@@ -531,7 +531,7 @@ test("11 キー: Esc で空の印を消す、Backspace で選んだ印を消す�
     await expect(overlay.locator(".rmp-toast")).toContainText("宛先を決めました");
     await expect(marks).toHaveCount(1);
     await page.keyboard.press("ControlOrMeta+Enter");
-    await expect(overlay.locator(".rmp-toast")).toContainText("手で: コピーしました", { timeout: 15_000 });
+    await expect(overlay.locator(".rmp-toast")).toContainText("をコピーしました。会話に貼ると読めます", { timeout: 15_000 });
     await expect(marks).toHaveCount(0);
   });
 });

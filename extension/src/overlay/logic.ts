@@ -207,7 +207,8 @@ export function startDeliveryWatch(
   runtime?: string,
 ): () => void {
   return startTicketWatch(ticket, status, onRead, () => {
-    if (route === "pending") void copyText(cueText(ticket, runtime), "手で: 未読のためコピーしました");
+    if (route === "pending") void copyText(cueText(ticket, runtime),
+      runtime === "codex" ? "手で: 未読のためコピーしました" : `未読のため /rmp をコピーしました。${PASTE}`);
   }, clock);
 }
 
@@ -230,9 +231,20 @@ export function rowBadge(delivery: string): string {
   return delivery === "now" ? "" : " [/rmp で受信]";
 }
 
-export function manualToast(deliver?: string): string {
+/** After a send that arrives by itself. */
+export const SENT_NOW = "届けました";
+/** After a send the conversation reads only when /rmp is typed there. */
+export const SENT_NEXT = "受信箱に置きました。会話で /rmp と打つと読めます";
+const PASTE = "会話に貼ると読めます";
+
+/** After a send copied for the user to paste: what was copied, why it was not typed in, and what to do. */
+export function manualToast(deliver?: string, ticket?: string, runtime?: string): string {
   const why = deliver ? MANUAL_WHY[deliver] : undefined;
-  return why ? `手で: ${why}ためコピーしました` : "手で: コピーしました";
+  // ponytail: Codex keeps its old words (it copies a sentence, not /rmp) until its row and toasts are decided.
+  if (runtime === "codex") return why ? `手で: ${why}ためコピーしました` : "手で: コピーしました";
+  // 1-A as approved: the draft case says 入力欄 without 宛先の; the other reasons keep MANUAL_WHY's words.
+  const said = deliver === "draft" ? "入力欄に書きかけがある" : why;
+  return said ? `${said}ため打ち込まず、/rmp をコピーしました。${PASTE}` : `/rmp${ticket ? ` ${ticket}` : ""} をコピーしました。${PASTE}`;
 }
 
 /**

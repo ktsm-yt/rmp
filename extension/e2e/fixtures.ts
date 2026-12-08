@@ -404,7 +404,7 @@ export class RmpFixture {
     await overlay.getByRole("button", { name: "送る", exact: true }).click();
     await expect.poll(() => this.tickets(sid), { timeout: 15_000 }).toHaveLength(before.length + 1);
     await expect(overlay.locator(".rmp-mark")).toHaveCount(0, { timeout: 15_000 });
-    await expect(overlay.locator(".rmp-toast")).toContainText(/届けました|コピーしました|知らせます|待っています/, { timeout: 15_000 });
+    await expect(overlay.locator(".rmp-toast")).toContainText(/届けました|コピーしました|置きました|待っています/, { timeout: 15_000 });
     // The overlay ignores toolbar and list clicks until the previous send has fully finished.
     await expect(overlay.locator(".rmp-toolbar")).not.toContainText("送信中", { timeout: 15_000 });
   }

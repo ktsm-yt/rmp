@@ -1,7 +1,7 @@
 // Sent marks stay on the page, and each opens a card with what Claude answered (`rmp-inbox.py answer`) and a box to
 // reply in. Their own host, like point.ts: the annotation bar's host leaves the page when the bar is hidden.
 import type { Annotation, Rect, Thread, ThreadMark } from "../types";
-import { SEND_NOW_LABEL, cueText, manualToast, replyKey, scrollOffset, startThreadWatch } from "./logic";
+import { SEND_NOW_LABEL, SENT_NEXT, SENT_NOW, cueText, manualToast, replyKey, scrollOffset, startThreadWatch } from "./logic";
 
 type Sent = { result: { ok: boolean; reason: string; ticket: string | null; via?: string; runtime?: string; deliver?: string };
   route: string; others?: (Sent & { replyIds: string[] })[] };
@@ -158,10 +158,11 @@ function routeText(sent: Sent): { text: string; copy?: string } {
   const { result, route } = sent;
   if (!result.ok) return { text: result.reason === "inbox_timeout" ? "届いたか分からない。/rmp で確かめてから送り直す" : "送れませんでした。未送信のまま残しています" };
   const cue = result.ticket ? cueText(result.ticket, result.runtime) : "";
-  if (route === "now") return { text: result.via === "codex" ? "今すぐ: Codex のキューに積みました" : "今すぐ: 届けました" };
-  if (route === "next") return { text: "次の入力で知らせます" };
+  if (route === "now") return { text: result.via === "codex" ? "今すぐ: Codex のキューに積みました" : SENT_NOW };
+  if (route === "next") return { text: SENT_NEXT };
   if (route === "pending") return { text: "配送の返事を待っています", copy: cue || undefined };
-  return { text: `${manualToast(result.deliver)} (${cue})`, copy: cue || undefined };
+  const codex = result.runtime === "codex";
+  return { text: codex ? `${manualToast(result.deliver, undefined, "codex")} (${cue})` : manualToast(result.deliver, result.ticket ?? undefined), copy: cue || undefined };
 }
 
 function show(value: Thread[] | null, initial: boolean): void {
@@ -402,7 +403,7 @@ async function sendOne(): Promise<void> {
       current.field.value = "";
       current.replyId = uuid();
       if (result.copy && sent.route !== "pending") {
-        await navigator.clipboard.writeText(result.copy).then(() => status.set(current.key, { text: `手で: ${result.copy} をコピー済み` }), () => {});
+        await navigator.clipboard.writeText(result.copy).then(() => status.set(current.key, { text: sent.result.runtime === "codex" ? `手で: ${result.copy} をコピー済み` : result.text }), () => {});
       }
     }
   } catch (error) {
