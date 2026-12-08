@@ -3,7 +3,7 @@
 import type { Annotation, Rect, Thread, ThreadMark } from "../types";
 import { SEND_NOW_LABEL, cueText, manualToast, replyKey, scrollOffset, startThreadWatch } from "./logic";
 
-type Sent = { result: { ok: boolean; reason: string; ticket: string | null; via?: string; runtime?: string; deliver?: string };
+type Sent = { result: { ok: boolean; reason: string; ticket: string | null; via?: string; deliver?: string };
   route: string; others?: (Sent & { replyIds: string[] })[] };
 type Saved = { replyId: string; ticket: string; n: number; text: string };
 type Hooks = { request: <T>(message: object) => Promise<T>; sendAll: () => Promise<void>; changed: () => void; room: () => boolean };
@@ -157,8 +157,8 @@ export function afterSend(ids: string[], sent: Sent): void {
 function routeText(sent: Sent): { text: string; copy?: string } {
   const { result, route } = sent;
   if (!result.ok) return { text: result.reason === "inbox_timeout" ? "届いたか分からない。/rmp で確かめてから送り直す" : "送れませんでした。未送信のまま残しています" };
-  const cue = result.ticket ? cueText(result.ticket, result.runtime) : "";
-  if (route === "now") return { text: result.via === "codex" ? "今すぐ: Codex のキューに積みました" : "今すぐ: 届けました" };
+  const cue = result.ticket ? cueText(result.ticket) : "";
+  if (route === "now") return { text: "今すぐ: 届けました" };
   if (route === "next") return { text: "次の入力で知らせます" };
   if (route === "pending") return { text: "配送の返事を待っています", copy: cue || undefined };
   return { text: `${manualToast(result.deliver)} (${cue})`, copy: cue || undefined };
