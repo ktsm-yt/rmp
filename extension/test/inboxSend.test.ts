@@ -612,7 +612,7 @@ describe("rmv /ext/deliver (今すぐ)", () => {
   });
 
   it("treats rmv's 504 (its typing did not answer) as not known, like a cut wait", async () => {
-    const fetchImpl = vi.fn(async () => new Response("Orca の返事が来ない。Orca で通ったか見て", { status: 504 }));
+    const fetchImpl = vi.fn(async () => new Response("届いたか分からない", { status: 504 }));
     expect(await deliverViaRmv(SID, T, { fetchImpl })).toEqual({ delivered: false, reason: "rmv_timeout" });
   });
 
