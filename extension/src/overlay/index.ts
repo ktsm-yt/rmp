@@ -57,6 +57,8 @@ class Overlay {
   // Marks with no element of their own: selected text by its characters, the rest by the part they were drawn over.
   private readonly ranges = new Map<Annotation, Range>();
   private readonly anchors = new Map<Annotation, Anchor>();
+  // Where the pointer is (none while a button is held), for the note of the mark under it.
+  private hoverAt = { x: -1, y: -1 };
   // What renderMarks drew, so a moving page only moves it (built again every frame, a click on a mark would be lost).
   private drawn: { annotation: Annotation; frame: HTMLElement; mark: HTMLElement; note: HTMLElement | null }[] = [];
   private raf = 0;
@@ -153,8 +155,9 @@ class Overlay {
       .rmp-hover{border-style:dashed;background:#e5484d0d}
       .rmp-mark{position:fixed;z-index:2147483646;border:2px solid #fff;padding:0;color:#fff;background:#e5484d;border-radius:50%;width:24px;height:24px;font:600 12px/20px system-ui,sans-serif;text-align:center;box-shadow:0 1px 4px #00000040}
       .rmp-mark:hover{background:#dc2626}
-      .rmp-note{position:fixed;z-index:2147483646;max-width:min(280px,calc(100vw - 16px));padding:3px 9px;border:0;border-radius:6px;background:#18181b;color:#fff;font-size:12px;overflow:hidden;text-overflow:ellipsis;box-shadow:0 1px 4px #00000040}
-      .rmp-note:hover{background:#3f3f46}
+      .rmp-mark.rmp-noted::after{content:"";position:absolute;top:-3px;right:-3px;width:9px;height:9px;border:2px solid #fff;border-radius:50%;background:#18181b}
+      .rmp-note{position:fixed;z-index:2147483646;max-width:min(280px,calc(100vw - 16px));padding:3px 9px;border:0;border-radius:6px;background:#18181b;color:#fff;font-size:12px;overflow:hidden;text-overflow:ellipsis;box-shadow:0 1px 4px #00000040;pointer-events:none;visibility:hidden}
+      .rmp-note.show{visibility:visible}
       .rmp-mark[aria-pressed=true]{box-shadow:0 0 0 3px #e5484d59,0 1px 4px #00000040}
       .rmp-card{position:fixed;z-index:2147483647;width:320px;max-width:calc(100vw - 16px);padding:12px;background:#fff;color:#18181b;border:1px solid #e4e4e7;border-radius:14px;box-shadow:0 10px 32px #00000029,0 1px 3px #00000014}
       .rmp-card-head,.rmp-card-foot{display:flex;align-items:center;gap:8px}
@@ -196,6 +199,8 @@ class Overlay {
     this.still.className = "rmp-still";
     this.shadow.append(this.canvas, this.layer, this.toolbar);
     document.addEventListener("mousemove", (event) => this.onMove(event), true);
+    // Into an iframe or out of the window no mousemove comes here, so the pointer counts as gone (no note stays shown).
+    document.addEventListener("mouseout", (event) => { if (!event.relatedTarget || event.relatedTarget instanceof HTMLIFrameElement) { this.hoverAt = { x: -1, y: -1 }; this.showNotes(); } }, true);
     document.addEventListener("mousedown", (event) => this.onDown(event), true);
     document.addEventListener("click", (event) => this.onClick(event), true);
     document.addEventListener("mouseup", (event) => this.onUp(event), true);
@@ -418,6 +423,8 @@ class Overlay {
   }
 
   private onMove(event: MouseEvent): void {
+    // Not while a button is held: a drag that starts on a mark's line must not get the note over the next line.
+    if (this.active) { this.hoverAt = event.buttons ? { x: -1, y: -1 } : { x: event.clientX, y: event.clientY }; this.showNotes(); }
     if (!this.active || this.passes(event) || this.sending) return;
     this.pointer = { x: event.clientX, y: event.clientY };
     const start = this.dragStart, point = this.point(event);
@@ -642,6 +649,18 @@ class Overlay {
       mark.style.top = `${top + (left >= 30 ? 0 : 3)}px`;
       if (note) { note.style.left = `${Math.max(8, left)}px`; note.style.top = `${bottom + 4}px`; }
     });
+    this.showNotes();
+  }
+
+  // A saved comment shows only while the pointer is on its mark or its frame, so it never covers the next line.
+  private showNotes(): void {
+    const { x, y } = this.hoverAt;
+    for (const { frame, mark, note } of this.drawn) {
+      if (note) note.classList.toggle("show", [frame, mark].some((part) => {
+        const box = part.getBoundingClientRect();
+        return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+      }));
+    }
   }
 
   private renderMarks(): void {
@@ -664,15 +683,16 @@ class Overlay {
         this.focusMark(annotation, event.shiftKey);
       };
       this.layer.append(frame, mark);
-      // The comment's first line under the mark, so the marks can be read without opening each one.
+      // The comment's first line under the mark, shown on hover, so the marks can be read without opening each one.
       const [line, ...more] = annotation.comment?.trim().split("\n") ?? [];
+      if (line) mark.classList.add("rmp-noted");
       let note: HTMLElement | null = null;
       if (line && !(on && this.editor)) {
+        // A button for the button font (one line); it takes no presses, the badge opens the comment.
         note = document.createElement("button");
         note.className = "rmp-note";
+        note.tabIndex = -1;
         note.textContent = more.length ? `${line} …` : line;
-        note.title = annotation.comment!.trim();
-        note.onclick = mark.onclick;
         this.layer.append(note);
       }
       this.drawn.push({ annotation, frame, mark, note });

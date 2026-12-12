@@ -703,27 +703,122 @@ test("18 コメント欄は背景をドラッグして動かせ、再描画で�
   });
 });
 
-test("19 保存したコメントは印の下に 1 行だけ出て、長いものは省略され、押すとコメント欄が開く", async () => {
+test("19 保存したコメントは番号か枠に乗せた時だけ枠の下に 1 行出て、離すと消え、長いものは省略され、番号を押すとコメント欄が開く", async () => {
   await withFixture(1, async (rmp) => {
     const page = await rmp.open();
     const overlay = page.locator("#rmp-overlay-root");
     const field = overlay.locator("textarea");
     const note = overlay.locator(".rmp-note");
+    const mark = overlay.locator(".rmp-mark");
     await dragRange(page);
     await field.fill("とても長いコメントの 1 行目".repeat(6));
     await field.press("Shift+Enter");
     await field.pressSequentially("2 行目");
-    // The note of the comment being written is not shown.
-    await expect(note).toHaveCount(0);
+    // Saved with the pointer left on its frame: the note shows at once.
+    const frame = (await overlay.locator(".rmp-frame").boundingBox())!;
+    await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
     await field.press("Enter");
     await expect(field).toBeHidden();
     await expect(note).toHaveCount(1);
+    await expect(note).toBeVisible();
+    await page.mouse.move(600, 500);
+    await expect(note).toBeHidden();
+    const badge = (await mark.boundingBox())!;
+    await page.mouse.move(badge.x + 12, badge.y + 12);
+    await expect(note).toBeVisible();
     await expect(note).toHaveText(/1 行目 …$/);
     expect(await note.evaluate((el) => el.scrollWidth > el.clientWidth && el.getBoundingClientRect().height < 30)).toBe(true);
-    await note.click();
+    await page.mouse.move(600, 500);
+    await expect(note).toBeHidden();
+    await mark.click();
     await expect(field).toBeVisible();
     await expect(field).toHaveValue(/2 行目$/);
+    // The note of the comment being written is not shown, though the pointer is on its badge.
     await expect(note).toHaveCount(0);
+  });
+});
+
+// Rows about as tall as a note, so a note always shown under one row would cover the next.
+function tightTable(_request: unknown, response: import("node:http").ServerResponse): void {
+  response.setHeader("content-type", "text/html; charset=utf-8");
+  response.end(`<table style='margin:80px;border-collapse:collapse;font:13px/18px system-ui,sans-serif'>${
+    ["1 行目: 請求書の金額は税込みで書く", "2 行目: 送り先の住所を確かめる", "3 行目: 期限は月末まで"]
+      .map((text) => `<tr><td style='padding:1px 6px'>${text}</td></tr>`).join("")}</table><iframe srcdoc='<p>枠の中</p>' style='margin-left:80px;width:200px;height:60px'></iframe>`);
+}
+
+async function markRow(page: Page, row: number, comment: string): Promise<void> {
+  const { left, right, y } = await page.evaluate((row) => {
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelectorAll("td")[row]!);
+    const { left, right, top, height } = range.getBoundingClientRect();
+    return { left, right, y: top + height / 2 };
+  }, row);
+  await page.mouse.move(left + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(right - 1, y, { steps: 5 });
+  await page.mouse.up();
+  const field = page.locator("#rmp-overlay-root textarea");
+  await field.fill(comment);
+  await field.press("Enter");
+  await expect(field).toBeHidden();
+}
+
+test("29 行間の詰まった表の隣り合う行にコメントを付けても、乗せない限りどの行の字も番号も吹き出しに隠れず、コメントのある番号には目印が付き、撮影には写らない", async () => {
+  await withFixture(1, async (rmp) => {
+    rmp.setSite(tightTable);
+    const page = await rmp.open();
+    const overlay = page.locator("#rmp-overlay-root");
+    await overlay.locator(".rmp-modes").getByRole("button", { name: "要素", exact: true }).click();
+    await markRow(page, 0, "金額の書き方を直して");
+    await markRow(page, 1, "住所の欄が狭い");
+    await page.mouse.move(600, 500);
+    // The 3rd row lay under the 2nd row's note: a drag that starts there makes its own mark.
+    await markRow(page, 2, "");
+    await expect(overlay.locator(".rmp-mark")).toHaveCount(3);
+    await expect(overlay.locator(".rmp-note")).toHaveCount(2);
+    await page.mouse.move(600, 500);
+    // Placed again (resize), the notes stay hidden.
+    await page.evaluate(() => { dispatchEvent(new Event("resize")); return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); });
+    const covered = await page.evaluate(() => {
+      const shadow = document.querySelector("#rmp-overlay-root")!.shadowRoot!;
+      const meet = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      const texts = [...document.querySelectorAll("td")].map((cell) => { const range = document.createRange(); range.selectNodeContents(cell); return range.getBoundingClientRect(); });
+      const marks = [...shadow.querySelectorAll(".rmp-mark")].map((mark) => mark.getBoundingClientRect());
+      const notes = [...shadow.querySelectorAll<HTMLElement>(".rmp-note")];
+      const row = texts[0]!.height + 2, tall = notes[0]!.getBoundingClientRect().height;
+      const shown = notes.filter((note) => note.checkVisibility({ visibilityProperty: true }));
+      return { close: Math.abs(row - tall) <= 6, hits: shown.flatMap((note, index) => [...texts, ...marks].filter((box) => meet(note.getBoundingClientRect(), box)).map(() => index)) };
+    });
+    expect(covered).toEqual({ close: true, hits: [] });
+    // A dot on the badge of a mark with a comment; none on the mark without.
+    expect(await overlay.locator(".rmp-mark").evaluateAll((marks) => marks.map((mark) => getComputedStyle(mark, "::after").content))).toEqual(['""', '""', "none"]);
+    // The 📷 still is taken with the pointer on a frame and its note shown: the note is not in the picture.
+    const frame = (await overlay.locator(".rmp-frame").first().boundingBox())!;
+    await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
+    const note = overlay.locator(".rmp-note").first();
+    await expect(note).toBeVisible();
+    // Straight into an iframe, where no mousemove reaches this page: the note goes too.
+    const inner = (await page.locator("iframe").boundingBox())!;
+    await page.mouse.move(inner.x + 50, inner.y + 30);
+    await expect(note).toBeHidden();
+    await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
+    await expect(note).toBeVisible();
+    const box = (await note.boundingBox())!;
+    await page.keyboard.press("Tab");
+    await expect(overlay.locator(".rmp-still")).toBeAttached();
+    const dark = await overlay.locator(".rmp-still").evaluate(async (still: HTMLImageElement, box) => {
+      await still.decode();
+      const canvas = document.createElement("canvas"), k = still.naturalWidth / innerWidth;
+      canvas.width = still.naturalWidth;
+      canvas.height = still.naturalHeight;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(still, 0, 0);
+      const { data } = context.getImageData(box.x * k, box.y * k, box.width * k, box.height * k);
+      let dark = 0;
+      for (let i = 0; i < data.length; i += 4) if (data[i]! < 60 && data[i + 1]! < 60 && data[i + 2]! < 60) dark += 1;
+      return dark / (data.length / 4);
+    }, box);
+    expect(dark).toBeLessThan(0.3);
   });
 });
 
