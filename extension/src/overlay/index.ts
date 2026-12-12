@@ -199,6 +199,8 @@ class Overlay {
     this.still.className = "rmp-still";
     this.shadow.append(this.canvas, this.layer, this.toolbar);
     document.addEventListener("mousemove", (event) => this.onMove(event), true);
+    // Into an iframe or out of the window no mousemove comes here, so the pointer counts as gone (no note stays shown).
+    document.addEventListener("mouseout", (event) => { if (!event.relatedTarget || event.relatedTarget instanceof HTMLIFrameElement) { this.hoverAt = { x: -1, y: -1 }; this.showNotes(); } }, true);
     document.addEventListener("mousedown", (event) => this.onDown(event), true);
     document.addEventListener("click", (event) => this.onClick(event), true);
     document.addEventListener("mouseup", (event) => this.onUp(event), true);

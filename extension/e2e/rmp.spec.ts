@@ -714,10 +714,9 @@ test("19 保存したコメントは番号か枠に乗せた時だけ枠の下�
     await field.fill("とても長いコメントの 1 行目".repeat(6));
     await field.press("Shift+Enter");
     await field.pressSequentially("2 行目");
-    // The note of the comment being written is not shown, even with the pointer on its frame.
+    // Saved with the pointer left on its frame: the note shows at once.
     const frame = (await overlay.locator(".rmp-frame").boundingBox())!;
     await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
-    await expect(note).toHaveCount(0);
     await field.press("Enter");
     await expect(field).toBeHidden();
     await expect(note).toHaveCount(1);
@@ -734,6 +733,7 @@ test("19 保存したコメントは番号か枠に乗せた時だけ枠の下�
     await mark.click();
     await expect(field).toBeVisible();
     await expect(field).toHaveValue(/2 行目$/);
+    // The note of the comment being written is not shown, though the pointer is on its badge.
     await expect(note).toHaveCount(0);
   });
 });
@@ -743,7 +743,7 @@ function tightTable(_request: unknown, response: import("node:http").ServerRespo
   response.setHeader("content-type", "text/html; charset=utf-8");
   response.end(`<table style='margin:80px;border-collapse:collapse;font:13px/18px system-ui,sans-serif'>${
     ["1 行目: 請求書の金額は税込みで書く", "2 行目: 送り先の住所を確かめる", "3 行目: 期限は月末まで"]
-      .map((text) => `<tr><td style='padding:1px 6px'>${text}</td></tr>`).join("")}</table>`);
+      .map((text) => `<tr><td style='padding:1px 6px'>${text}</td></tr>`).join("")}</table><iframe srcdoc='<p>枠の中</p>' style='margin-left:80px;width:200px;height:60px'></iframe>`);
 }
 
 async function markRow(page: Page, row: number, comment: string): Promise<void> {
@@ -796,6 +796,12 @@ test("29 行間の詰まった表の隣り合う行にコメントを付けて�
     const frame = (await overlay.locator(".rmp-frame").first().boundingBox())!;
     await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
     const note = overlay.locator(".rmp-note").first();
+    await expect(note).toBeVisible();
+    // Straight into an iframe, where no mousemove reaches this page: the note goes too.
+    const inner = (await page.locator("iframe").boundingBox())!;
+    await page.mouse.move(inner.x + 50, inner.y + 30);
+    await expect(note).toBeHidden();
+    await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
     await expect(note).toBeVisible();
     const box = (await note.boundingBox())!;
     await page.keyboard.press("Tab");
