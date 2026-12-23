@@ -5,6 +5,7 @@ import type { PointResult, Thread } from "./types";
 
 declare const __RMP_INBOX_BASE_URL__: string | undefined;
 declare const __RMP_RMV_BASE_URL__: string | undefined;
+declare const __RMP_SESSIONS_TIMEOUT_MS__: number | undefined;
 
 export const INBOX_BASE_URL =
   typeof __RMP_INBOX_BASE_URL__ === "string" ? __RMP_INBOX_BASE_URL__ : "http://127.0.0.1:8766";
@@ -110,7 +111,8 @@ export async function postAnnotationsToInbox(
 // the list first" live here and the background hands the overlay a ready decision.
 
 /** The list must not hold up ⌘Enter. */
-export const SESSIONS_TIMEOUT_MS = 800;
+export const SESSIONS_TIMEOUT_MS =
+  typeof __RMP_SESSIONS_TIMEOUT_MS__ === "number" ? __RMP_SESSIONS_TIMEOUT_MS__ : 800;
 
 /** One session as the inbox lists it. */
 export type InboxSession = {
@@ -208,7 +210,7 @@ function parseSession(raw: unknown): InboxSession | null {
   };
 }
 
-/** GET /sessions?url= with an 800 ms cap. Never throws: anything but a well-formed 200 is
+/** GET /sessions?url= with a timeout. Never throws: anything but a well-formed 200 is
  *  {available:false}, and the send goes out without a target. */
 export async function fetchInboxSessions(
   url: string,
