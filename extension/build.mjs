@@ -47,7 +47,7 @@ await build({
     __RMP_INBOX_BASE_URL__: JSON.stringify(`http://127.0.0.1:${inboxPort}`),
     __RMP_RMV_BASE_URL__: JSON.stringify(`http://127.0.0.1:${rmvPort}`),
     // Listing sessions can take over a second on a busy Mac.
-    __RMP_SESSIONS_TIMEOUT_MS__: test ? "10000" : "800",
+    ...(test && { __RMP_SESSIONS_TIMEOUT_MS__: "10000" }),
   },
 });
 
