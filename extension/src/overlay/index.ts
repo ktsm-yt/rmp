@@ -1118,18 +1118,20 @@ class Overlay {
   private toast(text: string, { send, read, copy }: { send?: number; read?: boolean; copy?: string } = {}): void {
     const host = this.shadow.querySelector<HTMLElement>(".rmp-toasts") ?? document.createElement("div");
     if (!host.isConnected) { host.className = "rmp-toasts"; this.shadow.append(host); }
-    const current = host.querySelector<HTMLElement>(".rmp-toast:not([data-rmp-ticket]):not([data-earlier])");
-    const earlier = read && send !== undefined && current && Number(current.dataset.send) > send;
+    // A manual copy prompt stays until dismissed, but it still identifies a later send.
+    const later = read && send !== undefined
+      ? [...host.querySelectorAll<HTMLElement>("[data-send]")].find((shown) => Number(shown.dataset.send) > send)
+      : undefined;
     const toast = document.createElement("div");
     toast.className = "rmp-toast";
     toast.setAttribute("role", "status");
-    toast.textContent = earlier ? "前の送信が読まれた" : text;
-    if (earlier) {
+    toast.textContent = later ? "前の送信が読まれた" : text;
+    if (later) {
       host.querySelector("[data-earlier]")?.remove();
       toast.dataset.earlier = "true";
-      current.before(toast);
+      later.before(toast);
     } else {
-      current?.remove();
+      host.querySelector(".rmp-toast:not([data-rmp-ticket]):not([data-earlier])")?.remove();
       if (send !== undefined) toast.dataset.send = String(send);
       host.append(toast);
     }
