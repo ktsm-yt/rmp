@@ -285,6 +285,9 @@ test("既読 5 コピーに失敗した手での枠は前の既読の下に残�
   await read(1);
   await expect(toasts).toHaveText(["前の送信が読まれた", /^手で: \/rmp 2/]);
   await page.clock.fastForward(7000);
+  await page.locator("#rmp-overlay-root").getByRole("button", { name: "タブ ID" }).click();
+  await expect(toasts).toHaveText([/^手で: \/rmp 2/, "タブ ID をコピーしました"]);
+  await page.clock.fastForward(7000);
   await expect(toasts).toHaveText([/^手で: \/rmp 2/]);
   await toasts.getByRole("button", { name: "閉じる" }).click();
   await expect(toasts).toHaveCount(0);
