@@ -6,6 +6,7 @@ import type { InboxSendReason, InboxSession, InboxSendResult, SessionsReply, Tar
 import type { Annotation } from "./types";
 import { VIEWER, validMessage } from "./messages";
 
+type Ways = { rmv: boolean; inbox: boolean };
 export type DeliveryRoute = TargetDelivery | "pending";
 
 export function deliveryRoute(
@@ -69,7 +70,28 @@ export function createBackground(api: typeof chrome, fetchImpl: typeof fetch = f
       fetchInboxSessions(url, last?.sid ?? "", { fetchImpl }),
       probeRmvDeliver({ fetchImpl }),
     ]);
-    return { reply, extDeliver, list: buildTargetList(reply, last, picked ?? null, extDeliver) };
+    // The worker can stop while a comment is being written. Keep only how to reach a
+    // known sid across restarts. Both delivery endpoints recheck the live conversation.
+    let ways: Record<string, Ways> = {};
+    if (reply.available) {
+      ways = Object.fromEntries(reply.sessions.map((s) => [
+        s.sid, { rmv: extDeliver && s.deliverable === true, inbox: s.direct === true },
+      ]));
+      try {
+        // A late rmv response can hide every route. Keep the last one only for listed
+        // sessions with no current route, and only for a future list failure.
+        const previous: Record<string, Ways> = (await api.storage.session.get("ways")).ways ?? {};
+        const saved = { ...ways };
+        for (const [sid, way] of Object.entries(ways)) {
+          if (!way.rmv && !way.inbox && previous[sid]) saved[sid] = previous[sid];
+        }
+        await api.storage.session.set({ ways: saved });
+      } catch { /* The fresh list still works for this send. */ }
+    } else {
+      try { ways = (await api.storage.session.get("ways")).ways ?? {}; }
+      catch { /* Still store the send for manual delivery. */ }
+    }
+    return { reply, ways, rmvUp: extDeliver, list: buildTargetList(reply, last, picked ?? null, extDeliver) };
   }
 
   async function remember(result: Pick<InboxSendResult, "reason">, to: string | null, reply: SessionsReply, noTarget: boolean) {
@@ -81,7 +103,7 @@ export function createBackground(api: typeof chrome, fetchImpl: typeof fetch = f
     else if (change) await api.storage.local.set({ lastTarget: change.set });
   }
 
-  type Targets = { reply: SessionsReply; list: TargetList; extDeliver: boolean };
+  type Targets = { reply: SessionsReply; list: TargetList; ways: Record<string, Ways>; rmvUp: boolean };
 
   async function post(annotations: Annotation[], to: string | null, context: Targets) {
     const result = await postAnnotationsToInbox(annotations, { to, fetchImpl });
@@ -90,14 +112,14 @@ export function createBackground(api: typeof chrome, fetchImpl: typeof fetch = f
   }
 
   // A stored send (marks, or one reply from its card) handed to its target the same way.
-  async function deliver(result: InboxSendResult, to: string | null, { reply, list, extDeliver }: Targets) {
+  async function deliver(result: InboxSendResult, to: string | null, { reply, ways, rmvUp }: Targets) {
     const session = reply.available ? reply.sessions.find((s) => s.sid === to) : undefined;
-    const option = list.options.find((s) => s.sid === to);
-    if (option?.delivery === "now" && to && result.ticket) {
+    if (to && result.ticket) {
+      const way = ways[to];
       // rmv first, as before. The inbox types into the herdr pane itself only when rmv is not there
       // to (not running, not opted in, does not know the session); never after rmv may have typed.
-      let delivery = extDeliver && session?.deliverable ? await deliverViaRmv(to, result.ticket, { fetchImpl }) : null;
-      if (session?.direct && (!delivery || INBOX_AFTER_RMV.has(delivery.reason)))
+      let delivery = way?.rmv && (rmvUp || !way.inbox) ? await deliverViaRmv(to, result.ticket, { fetchImpl }) : null;
+      if (way?.inbox && (!delivery || INBOX_AFTER_RMV.has(delivery.reason)))
         delivery = await deliverViaInbox(to, result.ticket, { fetchImpl });
       if (delivery) {
         result.delivered = delivery.delivered;
