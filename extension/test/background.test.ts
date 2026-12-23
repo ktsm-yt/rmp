@@ -312,6 +312,14 @@ describe("delivery when the session list times out", () => {
     expect(deliveries).toEqual([{ via: "inbox", sid, ticket }]);
   });
 
+  it("does not use a kept route while the current list answers", async () => {
+    const { load, send, deliveries, lists } = setup();
+    await load({ sid, deliverable: true });
+    lists.push([{ sid }]);
+    expect(await send(picked)).toMatchObject(manual);
+    expect(deliveries).toEqual([]);
+  });
+
   it.each(routes)("delivers via $via after background restart", async ({ via, session }) => {
     const { load, send, deliveries } = setup();
     await load(session);
