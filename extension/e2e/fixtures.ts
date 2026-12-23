@@ -384,10 +384,13 @@ export class RmpFixture {
     const context = this.context!;
     await Promise.all(context.pages().map((page) => page.close()));
     const source = await context.newPage();
-    const opened = context.waitForEvent("page");
     await source.goto(this.url(path));
-    await this.trigger(source);
-    const viewer = await opened;
+    // The first press can be lost right after launch, as in open(): press again while no viewer tab appeared.
+    await expect(async () => {
+      await this.trigger(source);
+      await expect.poll(() => context.pages().length, { timeout: 4_000 }).toBeGreaterThan(1);
+    }).toPass({ timeout: 30_000 });
+    const viewer = context.pages().find((page) => page !== source)!;
     await viewer.waitForLoadState();
     await expect(viewer.locator("#rmp-overlay-root")).toBeAttached();
     return viewer;

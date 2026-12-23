@@ -13,7 +13,7 @@
     "release:firefox": "bash scripts/release-firefox.sh"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1",
+    "@playwright/test": "1.66.1",
     "@types/chrome": "0.0.306",
     "esbuild": "0.28.2",
     "typescript": "5.9.3",
