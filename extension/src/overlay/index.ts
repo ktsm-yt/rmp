@@ -41,6 +41,8 @@ type Screenshot = { image: string; imageRect?: Rect };
 // Why a capture failed, so the toast can be acted on (it was swallowed: 2026-10-30).
 const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+const actionError = (error: unknown) => error instanceof Error ? error.message : "処理できませんでした";
+
 async function request<T>(message: object): Promise<T> {
   const response = await chrome.runtime.sendMessage(message);
   if (response?.error) throw new Error(response.error);
@@ -101,6 +103,7 @@ class Overlay {
   // Waiting for Claude to point at a sent page's part. Kept past × and hiding the bar: the answer comes later.
   private readonly pointWatches = new Set<{ stop: () => void; poke: () => void }>();
   private sending = false;
+  private sendSequence = 0;
   private capturing = false;
   private tabId: number | undefined;
   private initializing: Promise<void> | undefined;
@@ -247,7 +250,7 @@ class Overlay {
   }
 
   private run(action: () => Promise<unknown>): void {
-    void action().catch((error) => this.toast(error instanceof Error ? error.message : "処理できませんでした"));
+    void action().catch((error) => this.toast(actionError(error)));
   }
 
   async activate(): Promise<void> {
@@ -988,6 +991,7 @@ class Overlay {
     const chosen = only ?? this.annotations;
     if (!chosen.length && (only || !savedCount())) { this.toast("注釈を付けてから送ってください"); return; }
     this.sending = true;
+    const send = ++this.sendSequence;
     this.renderToolbar();
     try {
       // Where each mark is now, so the sent mark is drawn there again (pageRect; not in the PDF viewer).
@@ -1005,7 +1009,7 @@ class Overlay {
       if (reply.result.reason === "empty") return;
       if (!reply.result.ok) {
         this.toast(reply.result.reason === "inbox_timeout" ?
-          "届いたか分からない。/rmp で確かめてから送り直す" : "送信できませんでした。注釈は残しています");
+          "届いたか分からない。/rmp で確かめてから送り直す" : "送信できませんでした。注釈は残しています", { send });
         return;
       }
       if (!viewer && reply.result.ticket) addSent(reply.result.ticket, marks, chosen.map((a) => this.elements.get(a)));
@@ -1016,13 +1020,13 @@ class Overlay {
       this.renderMarks();
       this.renderStrokes();
       const ticket = reply.result.ticket;
-      if (reply.route === "manual" && ticket) await this.copyText(cueText(ticket), manualToast(reply.result.deliver, ticket));
+      if (reply.route === "manual" && ticket) await this.copyText(cueText(ticket), manualToast(reply.result.deliver, ticket), send);
       else this.toast(reply.route === "now" ? SENT_NOW : reply.route === "next" ?
-        SENT_NEXT : reply.route === "pending" ? "配送の返事を待っています。60秒後に未読なら手で届けられます" : "受信箱に保存しました");
+        SENT_NEXT : reply.route === "pending" ? "配送の返事を待っています。60秒後に未読なら手で届けられます" : "受信箱に保存しました", { send });
       if (only) this.draft(); else await this.drafts.clear();
       if (ticket && this.active) {
         const stop = startDeliveryWatch(ticket, reply.route, (value) => request({ type: "rmp:status", ticket: value }),
-          () => this.toast("読まれた"), (text, success) => this.copyText(text, success), window);
+          () => this.toast("読まれた", { send, read: true }), (text, success) => this.copyText(text, success, send), window);
         this.watches.add(stop);
       }
       if (ticket && parts) {
@@ -1037,6 +1041,8 @@ class Overlay {
         );
         this.pointWatches.add(watch);
       }
+    } catch (error) {
+      this.toast(actionError(error), { send });
     } finally {
       this.sending = false;
       this.renderToolbar();
@@ -1075,9 +1081,9 @@ class Overlay {
     else this.setMode("element");
   }
 
-  private async copyText(text: string, success: string, fallback?: HTMLElement): Promise<void> {
-    try { await navigator.clipboard.writeText(text); fallback?.remove(); this.toast(success); }
-    catch { if (!fallback) this.toast(`手で: ${text}`, text); }
+  private async copyText(text: string, success: string, send?: number, fallback?: HTMLElement): Promise<void> {
+    try { await navigator.clipboard.writeText(text); fallback?.remove(); this.toast(success, { send }); }
+    catch { if (!fallback) this.toast(`手で: ${text}`, { send, copy: text }); }
   }
 
   private trace(what: string, event?: Event): void {
@@ -1109,20 +1115,31 @@ class Overlay {
   }
   private draft(): void { this.drafts.schedule([...this.annotations, ...savedReplies()]); }
 
-  private toast(text: string, copy?: string): void {
+  private toast(text: string, { send, read, copy }: { send?: number; read?: boolean; copy?: string } = {}): void {
     const host = this.shadow.querySelector<HTMLElement>(".rmp-toasts") ?? document.createElement("div");
     if (!host.isConnected) { host.className = "rmp-toasts"; this.shadow.append(host); }
-    host.querySelector(".rmp-toast:not([data-rmp-ticket])")?.remove();
+    // A manual copy prompt stays until dismissed, but it still identifies a later send.
+    const later = read && send !== undefined
+      ? [...host.querySelectorAll<HTMLElement>("[data-send]")].find((shown) => Number(shown.dataset.send) > send)
+      : undefined;
     const toast = document.createElement("div");
     toast.className = "rmp-toast";
     toast.setAttribute("role", "status");
-    toast.textContent = text;
+    toast.textContent = later ? "前の送信が読まれた" : text;
+    if (later) {
+      host.querySelector("[data-earlier]")?.remove();
+      toast.dataset.earlier = "true";
+      later.before(toast);
+    } else {
+      host.querySelector(".rmp-toast:not([data-rmp-ticket]):not([data-earlier])")?.remove();
+      if (send !== undefined) toast.dataset.send = String(send);
+      host.append(toast);
+    }
     if (copy) {
       toast.dataset.rmpTicket = "true";
-      toast.append(this.button("コピー", () => this.copyText(copy, "コピーしました", toast)),
+      toast.append(this.button("コピー", () => this.copyText(copy, "コピーしました", send, toast)),
         this.button("閉じる", async () => { toast.remove(); }));
     }
-    host.append(toast);
     if (!copy) setTimeout(() => toast.remove(), 7000);
   }
 

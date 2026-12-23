@@ -1694,6 +1694,29 @@ class Deliver(Served):
         self.assertIs(got[ME]["direct"], False)  # not in herdr
         self.assertNotIn("label", got[ME])
 
+    def test_list_reads_only_listed_claude_environments(self):
+        from unittest.mock import patch
+
+        self.sleeper(self.in_pane())  # another Claude without a session file
+        headless = self.sleeper(self.in_pane(), args=["-p"])
+        spec = importlib.util.spec_from_file_location("rmp_inbox", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.HERDR_BIN = str(self.herdr_dir / "herdr")
+        with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as popen:
+            overlay = module.herdr_overlay({A: {"pid": self.target}, B: {"pid": headless}})
+        self.assertEqual(overlay, {A: {"label": "依頼1", "direct": True}})
+        reads = [args[0] for (args, _) in popen.call_args_list if "-Eww" in args[0]]
+        self.assertEqual([cmd[cmd.index("-p") + 1] for cmd in reads], [str(self.target)])
+        with patch.object(module, "claude_panes", return_value={}) as scan:
+            for count in (10, 11):
+                module.herdr_overlay(dict.fromkeys(range(count), {"pid": self.me_pid}))
+                self.assertEqual(scan.called, count > 10)
+        module.HERDR_TIMEOUT = 0.2
+        with subprocess.Popen(["/bin/sleep", "2"], stdout=subprocess.PIPE, text=True) as slow, patch.object(subprocess, "Popen", return_value=slow):
+            self.assertEqual(module.herdr_overlay({A: {"pid": self.target}}), {})
+            self.assertLess(slow.returncode, 0)
+
     def test_a_pane_without_claude_is_not_direct(self):
         self.answer("list", json.dumps({"result": {"panes": [{"pane_id": PANE, "label": "shell"}]}}))
         got, _ = self.listing()
