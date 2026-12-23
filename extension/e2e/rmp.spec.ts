@@ -165,9 +165,132 @@ test("4 read ticket は既読へ移し、ページは読まれたと表示する
     expect(await rmp.tickets()).toEqual([]);
     expect(existsSync(join(rmp.inboxRoot, "new", sids[0], `${ticket}.json`))).toBeFalsy();
     expect(existsSync(join(rmp.inboxRoot, "read", `${ticket}.json`))).toBeTruthy();
-    await expect(page.locator("#rmp-overlay-root")).toContainText("読まれた", { timeout: 8_000 });
+    await expect(page.locator("#rmp-overlay-root .rmp-toast")).toHaveText(["読まれた"], { timeout: 8_000 });
     await rmp.screenshot(page, "04-read");
   });
+});
+
+test("4b 続けて送ると前の既読は届けましたの上に出る", async () => {
+  await withFixture(1, async (rmp) => {
+    const page = await rmp.open();
+    await dragRange(page);
+    await rmp.send(page);
+    const first = await rmp.ticket();
+    await dragRange(page, 330, 250);
+    await rmp.send(page);
+    const toasts = page.locator("#rmp-overlay-root .rmp-toast");
+    await expect(toasts).toHaveText(["届けました"]);
+    const before = await toasts.boundingBox();
+    rmp.read(["--ticket", first]);
+    await expect(toasts).toHaveText(["前の送信が読まれた", "届けました"]);
+    expect(await toasts.last().boundingBox()).toEqual(before);
+    const upper = await toasts.first().boundingBox();
+    expect(upper!.y + upper!.height).toBeLessThan(before!.y);
+    await rmp.screenshot(page, "04-earlier-read");
+  });
+});
+
+// Run the built overlay on the page so the clock controls its timers, including the inbox checks.
+async function delivery(page: Page, second = "now") {
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(60_000);
+  await page.setContent("<p>First</p><p>Second</p><p>Third</p>");
+  await page.evaluate((second) => {
+    let sent = 0;
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} } });
+    Object.assign(window.chrome ??= {}, { runtime: {
+      onMessage: { addListener() {} },
+      async sendMessage({ type, ticket }: { type: string; ticket: string }) {
+        if (type === "rmp:init") return { tabId: 1 };
+        if (type === "rmp:threads") return { threads: [] };
+        if (type === "rmp:status") return document.body.dataset.read === ticket ? "read" : "new";
+        if (type === "rmp:send") {
+          const route = ++sent === 2 ? second : "now";
+          return { kind: "sent", route, result: route === "failed" ? { ok: false } : { ok: true, ticket: String(sent) } };
+        }
+        return {};
+      },
+    } });
+  }, second);
+  await page.addScriptTag({ path: "dist-test/overlay.js" });
+  const toasts = page.locator("#rmp-overlay-root .rmp-toast");
+  const send = async (n: number) => {
+    await page.locator("p").nth(n - 1).click();
+    await page.keyboard.press("Meta+Enter");
+  };
+  const read = async (n: number) => {
+    await page.evaluate((n) => { document.body.dataset.read = String(n); }, n);
+    await page.clock.fastForward(3000);
+  };
+  await send(1);
+  await expect(toasts).toHaveText(["届けました"]);
+  await send(2);
+  return { toasts, send, read };
+}
+
+test("既読 2 それぞれ表示から7秒で消える", async ({ page }) => {
+  const { toasts, read } = await delivery(page);
+  await read(1);
+  await expect(toasts).toHaveText(["前の送信が読まれた", "届けました"]);
+  await page.clock.fastForward(3999);
+  await expect(toasts).toHaveText(["前の送信が読まれた", "届けました"]);
+  await page.clock.fastForward(1);
+  await expect(toasts).toHaveText(["前の送信が読まれた"]);
+  await page.clock.fastForward(2999);
+  await expect(toasts).toHaveText(["前の送信が読まれた"]);
+  await page.clock.fastForward(1);
+  await expect(toasts).toHaveCount(0);
+});
+
+test("既読 3 後の通知が消えていれば通常の既読を出す", async ({ page }) => {
+  const { toasts, read } = await delivery(page);
+  await page.clock.fastForward(7000);
+  await expect(toasts).toHaveCount(0);
+  await read(1);
+  await expect(toasts).toHaveText(["読まれた"]);
+});
+
+test("既読 4 後の既読は下の通知だけを置き換える", async ({ page }) => {
+  const { toasts, read } = await delivery(page);
+  await read(1);
+  await expect(toasts).toHaveText(["前の送信が読まれた", "届けました"]);
+  await read(2);
+  await expect(toasts).toHaveText(["前の送信が読まれた", "読まれた"]);
+});
+
+for (const [route, message] of Object.entries({
+  next: "受信箱に置きました。会話で /rmp と打つと読めます",
+  manual: "/rmp 2 をコピーしました。会話に貼ると読めます",
+  failed: "送信できませんでした。注釈は残しています",
+  pending: "配送の返事を待っています。60秒後に未読なら手で届けられます",
+})) {
+  test(`既読 5 前の既読は ${route} の通知を残す`, async ({ page }) => {
+    const { toasts, read } = await delivery(page, route);
+    await expect(toasts).toHaveText([message]);
+    await read(1);
+    await expect(toasts).toHaveText(["前の送信が読まれた", message]);
+  });
+}
+
+test("既読 6 送信と関係ない通知は通常の既読に置き換える", async ({ page }) => {
+  const { toasts, read } = await delivery(page);
+  await page.locator("#rmp-overlay-root").getByRole("button", { name: "タブ ID" }).click();
+  await expect(toasts).toHaveText(["タブ ID をコピーしました"]);
+  await read(1);
+  await expect(toasts).toHaveText(["読まれた"]);
+});
+
+test("既読 7 前の既読は1枠で、最後の既読から7秒で消える", async ({ page }) => {
+  const { toasts, send, read } = await delivery(page);
+  await send(3);
+  await read(1);
+  await expect(toasts).toHaveText(["前の送信が読まれた", "届けました"]);
+  await read(2);
+  await expect(toasts).toHaveText(["前の送信が読まれた", "届けました"]);
+  await page.clock.fastForward(6999);
+  await expect(toasts).toHaveText(["前の送信が読まれた"]);
+  await page.clock.fastForward(1);
+  await expect(toasts).toHaveCount(0);
 });
 
 test("5 同じ cwd の別会話は対象外の本文を読まない", async () => {
@@ -295,7 +418,6 @@ test("8 PDF は Firefox と同じ pdf.js の画面で開き、URL とファイ�
       expect(image.dark).toBeGreaterThan(20);
     }
     const printed = rmp.read(["--ticket", ticket]);
-    // The page still watches this ticket: let its 読まれた come out before the next send, or it replaces that send's toast.
     await expect(page.locator("#rmp-overlay-root")).toContainText("読まれた", { timeout: 15_000 });
     const paths = [...printed.matchAll(/^    画像: (.+?) \(印を付けた時の画面。/gm)].map((match) => match[1]);
     expect(paths).toHaveLength(4);
