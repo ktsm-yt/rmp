@@ -4,11 +4,18 @@ import { createBackground } from "../src/background";
 const sid = "11111111-1111-1111-1111-111111111111";
 const sender = { id: "extension", tab: { id: 12, windowId: 3 }, frameId: 0 };
 function fixture() {
+  const session: Record<string, unknown> = {};
   const api = {
     runtime: { id: "extension", getURL: (path: string) => `chrome-extension://extension/${path}`, getContexts: vi.fn().mockResolvedValue([]) },
     tabs: { sendMessage: vi.fn().mockRejectedValue(new Error("absent")), captureVisibleTab: vi.fn().mockResolvedValue("data:image/jpeg;base64,YQ=="), create: vi.fn(), query: vi.fn().mockResolvedValue([sender.tab]) },
     scripting: { executeScript: vi.fn().mockResolvedValue([{ result: false }]) },
-    storage: { local: { get: vi.fn().mockResolvedValue({}), set: vi.fn(), remove: vi.fn() } },
+    storage: {
+      local: { get: vi.fn().mockResolvedValue({}), set: vi.fn(), remove: vi.fn() },
+      session: {
+        get: vi.fn(async (key: string) => ({ [key]: session[key] })),
+        set: vi.fn(async (items) => { Object.assign(session, structuredClone(items)); }),
+      },
+    },
   };
   const fetchImpl = vi.fn(async (input: string, init?: RequestInit) => {
     if (input.includes("/sessions?")) return new Response(JSON.stringify({ sessions: [{ sid, name: "会話", cwd: "/repo", updatedAt: 1, delivery: "next" }] }));
@@ -16,7 +23,8 @@ function fixture() {
     if (input.endsWith("/done")) return new Response(JSON.stringify({ ticket: "20261025-223344-123456", where: "new" }));
     return new Response("{}");
   });
-  return { api, fetchImpl, background: createBackground(api as unknown as typeof chrome, fetchImpl as typeof fetch) };
+  const restart = () => createBackground(api as unknown as typeof chrome, fetchImpl as typeof fetch);
+  return { api, fetchImpl, background: restart(), restart };
 }
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -228,6 +236,117 @@ describe("rmv first, then the inbox's own herdr delivery", () => {
     const { pending, calls } = run("off", { direct: false });
     expect(await pending).toMatchObject({ route: "next", result: { delivered: false } });
     expect(calls).toEqual([]);
+  });
+});
+
+describe("delivery when the session list times out", () => {
+  const other = "22222222-2222-2222-2222-222222222222";
+  const url = "https://example.com";
+  const request = { type: "rmp:send", url, annotations: [{ kind: "dom", displayNumber: 1 }] };
+  const picked = { ...request, picked: { sid } };
+  const ticket = "20261025-223344-123456";
+  const manual = { route: "manual", result: { reason: "stored", delivered: false } };
+  const routes = [
+    { via: "rmv", session: { sid, deliverable: true, direct: true } },
+    { via: "inbox", session: { sid, direct: true } },
+  ];
+
+  function setup(status = 200) {
+    vi.useFakeTimers();
+    const f = fixture();
+    const stored: (string | null)[] = [];
+    const deliveries: { via: string; sid: string; ticket: string }[] = [];
+    const lists: unknown[][] = [];
+    f.fetchImpl.mockImplementation(async (input, init) => {
+      if (input.includes("/sessions?")) {
+        const sessions = lists.shift();
+        if (sessions) return Response.json({ sessions });
+        return new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("abort"))));
+      }
+      if (input.endsWith("/done")) {
+        stored.push(new Headers(init?.headers).get("X-RMP-To"));
+        return Response.json({ ticket });
+      }
+      if (input.endsWith("/reply")) return Response.json({ ticket, sid });
+      if (init?.body === "{}") return new Response("", { status: 400 });
+      if (!input.endsWith("/deliver")) throw new Error(input);
+      const via = input.endsWith("/ext/deliver") ? "rmv" : "inbox";
+      deliveries.push({ via, ...JSON.parse(init!.body as string) });
+      return status === 409 ? new Response("not live", { status }) : Response.json({ ok: true });
+    });
+    async function load(...sessions: unknown[]) {
+      lists.push(sessions);
+      await f.background.handle({ type: "rmp:targets", url }, sender);
+    }
+    async function send(message: unknown) {
+      const pending = f.restart().handle(message, { ...sender, url });
+      await vi.advanceTimersByTimeAsync(800);
+      return pending;
+    }
+    return { load, send, stored, deliveries, lists, storage: f.api.storage.session };
+  }
+
+  it.each(routes)("delivers via $via after background restart", async ({ via, session }) => {
+    const { load, send, deliveries } = setup();
+    await load(session);
+    expect(await send(picked)).toMatchObject({ route: "now", result: { delivered: true } });
+    expect(deliveries).toEqual([{ via, sid, ticket }]);
+  });
+
+  it("stores for manual delivery without a previous list", async () => {
+    const { send, deliveries } = setup();
+    expect(await send(picked)).toMatchObject(manual);
+    expect(deliveries).toEqual([]);
+  });
+
+  it.each(routes)("keeps a stored send manual when $via refuses a closed conversation", async ({ via, session }) => {
+    const { load, send, deliveries } = setup(409);
+    await load(session);
+    expect(await send(picked)).toMatchObject(manual);
+    expect(deliveries).toEqual([{ via, sid, ticket }]);
+  });
+
+  it("stores and delivers only to the selected second conversation", async () => {
+    const { load, send, stored, deliveries } = setup();
+    await load({ sid: other, deliverable: true }, { sid, direct: true });
+    expect(await send(picked)).toMatchObject({ route: "now" });
+    expect(stored).toEqual([sid]);
+    expect(deliveries).toEqual([{ via: "inbox", sid, ticket }]);
+  });
+
+  it("does not type if the selected conversation disappeared from the last list", async () => {
+    const { load, send, stored, deliveries } = setup();
+    await load({ sid, direct: true });
+    await load({ sid: other, direct: true });
+    expect(await send(picked)).toMatchObject(manual);
+    expect(stored).toEqual([sid]);
+    expect(deliveries).toEqual([]);
+  });
+
+  it("never chooses a destination from the last list", async () => {
+    const { load, send, stored, deliveries } = setup();
+    await load({ sid, direct: true });
+    expect(await send(request)).toMatchObject(manual);
+    expect(stored).toEqual([null]);
+    expect(deliveries).toEqual([]);
+  });
+
+  it("delivers a card reply to the conversation returned by /reply", async () => {
+    const { load, send, deliveries } = setup();
+    await load({ sid: other, deliverable: true }, { sid, direct: true });
+    const reply = { type: "rmp:reply", ticket: "20261025-223344-111111", n: 1, text: "続き", replyId: other };
+    expect(await send(reply)).toMatchObject({ route: "now", result: { delivered: true } });
+    expect(deliveries).toEqual([{ via: "inbox", sid, ticket }]);
+  });
+
+  it("still sends when session storage fails", async () => {
+    const { lists, send, deliveries, storage } = setup();
+    storage.set.mockRejectedValueOnce(new Error("write failed"));
+    lists.push([{ sid, direct: true }]);
+    expect(await send(picked)).toMatchObject({ route: "now", result: { delivered: true } });
+    storage.get.mockRejectedValueOnce(new Error("read failed"));
+    expect(await send(picked)).toMatchObject(manual);
+    expect(deliveries).toEqual([{ via: "inbox", sid, ticket }]);
   });
 });
 
