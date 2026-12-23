@@ -211,7 +211,7 @@ function parseSession(raw: unknown): InboxSession | null {
 }
 
 /** GET /sessions?url= with a timeout. Never throws: anything but a well-formed 200 is
- *  {available:false}, and the send goes out without a target. */
+ *  {available:false}. The send keeps a target picked on this page or goes out without one. */
 export async function fetchInboxSessions(
   url: string,
   last: string,
