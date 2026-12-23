@@ -709,11 +709,17 @@ def listed_pane(pid, deadline):
 def herdr_overlay(sessions):
     """{sid: {label, direct}} for listed sessions whose Claude runs in a herdr pane with Claude in it.
     direct is only "the inbox may try"; /deliver checks everything again right before typing.
-    Only inspect listed pids and run `herdr pane list` once per socket; failures leave the session out."""
+    Run `herdr pane list` once per socket; failures leave the session out."""
     # On macOS, ps -p with two or more pids costs as much as scanning all processes.
     deadline = time.monotonic() + HERDR_TIMEOUT
-    with ThreadPoolExecutor() as pool:
-        places = dict(zip(sessions, pool.map(lambda s: listed_pane(s["pid"], deadline), sessions.values())))
+    # Under CPU load, per-pid ps kept up at 15 sessions but slower at 20, so cap it at 10 for headroom.
+    if len(sessions) > 10:
+        claude = claude_panes() or {}
+        places = {sid: claude.get(s.get("pid")) for sid, s in sessions.items()}
+    else:
+        pids = {sid: s["pid"] for sid, s in sessions.items() if s.get("pid")}
+        with ThreadPoolExecutor() as pool:
+            places = dict(zip(pids, pool.map(lambda pid: listed_pane(pid, deadline), pids.values())))
     panes = {}
     for sock in {p[1] for p in places.values() if p}:
         r = herdr(["pane", "list"], sock, HERDR_LIST_TIMEOUT)
