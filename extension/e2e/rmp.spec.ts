@@ -198,7 +198,7 @@ async function delivery(page: Page, second = "now") {
   await page.evaluate((second) => {
     let sent = 0;
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} } });
-    Object.assign(window.chrome ??= {}, { runtime: {
+    Object.assign(window, { chrome: { runtime: {
       onMessage: { addListener() {} },
       async sendMessage({ type, ticket }: { type: string; ticket: string }) {
         if (type === "rmp:init") return { tabId: 1 };
@@ -206,11 +206,12 @@ async function delivery(page: Page, second = "now") {
         if (type === "rmp:status") return document.body.dataset.read === ticket ? "read" : "new";
         if (type === "rmp:send") {
           const route = ++sent === 2 ? second : "now";
+          if (route === "error") return { error: "配送エラー" };
           return { kind: "sent", route, result: route === "failed" ? { ok: false } : { ok: true, ticket: String(sent) } };
         }
         return {};
       },
-    } });
+    } } });
   }, second);
   await page.addScriptTag({ path: "dist-test/overlay.js" });
   const toasts = page.locator("#rmp-overlay-root .rmp-toast");
@@ -262,6 +263,7 @@ for (const [route, message] of Object.entries({
   next: "受信箱に置きました。会話で /rmp と打つと読めます",
   manual: "/rmp 2 をコピーしました。会話に貼ると読めます",
   failed: "送信できませんでした。注釈は残しています",
+  error: "配送エラー",
   pending: "配送の返事を待っています。60秒後に未読なら手で届けられます",
 })) {
   test(`既読 5 前の既読は ${route} の通知を残す`, async ({ page }) => {
