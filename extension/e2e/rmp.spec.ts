@@ -295,6 +295,8 @@ test("8 PDF は Firefox と同じ pdf.js の画面で開き、URL とファイ�
       expect(image.dark).toBeGreaterThan(20);
     }
     const printed = rmp.read(["--ticket", ticket]);
+    // The page still watches this ticket: let its 読まれた come out before the next send, or it replaces that send's toast.
+    await expect(page.locator("#rmp-overlay-root")).toContainText("読まれた", { timeout: 15_000 });
     const paths = [...printed.matchAll(/^    画像: (.+?) \(印を付けた時の画面。/gm)].map((match) => match[1]);
     expect(paths).toHaveLength(4);
     paths.forEach((path) => expect(existsSync(path)).toBeTruthy());
@@ -359,6 +361,7 @@ test("8 PDF は Firefox と同じ pdf.js の画面で開き、URL とファイ�
     expect((await pixels(normal, capture.image!)).dark).toBeGreaterThan(20);
     await rmp.screenshot(normal, "08-normal-capture");
     rmp.read(["--ticket", captureTicket]);
+    await expect(normal.locator("#rmp-overlay-root")).toContainText("読まれた", { timeout: 15_000 });
     await normal.keyboard.press("Tab");
     await expect(normal.locator("#rmp-overlay-root .rmp-still")).toBeAttached();
     // The still covers the window. ponytail: its pixel size is not checked; Playwright fakes the viewport, so the
@@ -1050,6 +1053,7 @@ test("24 送ると部品一覧が付き、point の番号に赤枠が出てそ�
     expect(first.partsTotal).toBe(9);
     for (const secret of ["秘密の値", "秘密のメモ", "選んだ色"]) expect(JSON.stringify(first)).not.toContain(secret);
     expect(rmp.read(["--ticket", ticket])).toContain("#9 button 「通知を保存」");
+    await expect(page.locator("#rmp-overlay-root")).toContainText("読まれた", { timeout: 15_000 });
     const point = (numbers: string, note: string) => execFileSync("python3", [join(root, "inbox/rmp-inbox.py"), "point", ticket, numbers, note], { env: rmp.env });
     const frames = page.locator("#rmp-point-root");
 
