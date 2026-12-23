@@ -257,18 +257,17 @@ describe("delivery when the session list times out", () => {
     const stored: (string | null)[] = [];
     const deliveries: { via: string; sid: string; ticket: string }[] = [];
     const lists: unknown[][] = [];
+    let slowProbe = false;
     f.fetchImpl.mockImplementation(async (input, init) => {
-      if (input.includes("/sessions?")) {
-        const sessions = lists.shift();
-        if (sessions) return Response.json({ sessions });
+      if (input.includes("/sessions?") && lists.length) return Response.json({ sessions: lists.shift() });
+      if (init?.body === "{}" && !slowProbe) return new Response("", { status: 400 });
+      if (input.includes("/sessions?") || init?.body === "{}")
         return new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("abort"))));
-      }
       if (input.endsWith("/done")) {
         stored.push(new Headers(init?.headers).get("X-RMP-To"));
         return Response.json({ ticket });
       }
       if (input.endsWith("/reply")) return Response.json({ ticket, sid });
-      if (init?.body === "{}") return new Response("", { status: 400 });
       if (!input.endsWith("/deliver")) throw new Error(input);
       const via = input.endsWith("/ext/deliver") ? "rmv" : "inbox";
       deliveries.push({ via, ...JSON.parse(init!.body as string) });
@@ -283,8 +282,35 @@ describe("delivery when the session list times out", () => {
       await vi.advanceTimersByTimeAsync(800);
       return pending;
     }
-    return { load, send, stored, deliveries, lists, storage: f.api.storage.session };
+    return { load, send, stored, deliveries, lists, storage: f.api.storage.session, delayProbe: () => { slowProbe = true; } };
   }
+
+  it.each(["slow probe", "not deliverable"])("keeps the last route across a list with no route: %s", async (cause) => {
+    const { load, send, deliveries, delayProbe } = setup();
+    await load({ sid, deliverable: true });
+    if (cause === "slow probe") delayProbe();
+    const refresh = load({ sid, deliverable: cause === "slow probe" });
+    await vi.advanceTimersByTimeAsync(600);
+    await refresh;
+    expect(await send(picked)).toMatchObject({ route: "now", result: { delivered: true } });
+    expect(deliveries).toEqual([{ via: "rmv", sid, ticket }]);
+  });
+
+  it("uses only the inbox when the current rmv probe times out", async () => {
+    const { load, send, deliveries, delayProbe } = setup();
+    await load({ sid, deliverable: true, direct: true });
+    delayProbe();
+    expect(await send(picked)).toMatchObject({ route: "now", result: { delivered: true } });
+    expect(deliveries).toEqual([{ via: "inbox", sid, ticket }]);
+  });
+
+  it("replaces both old routes when the newer list offers only the inbox", async () => {
+    const { load, send, deliveries } = setup();
+    await load({ sid, deliverable: true, direct: true });
+    await load({ sid, direct: true });
+    expect(await send(picked)).toMatchObject({ route: "now" });
+    expect(deliveries).toEqual([{ via: "inbox", sid, ticket }]);
+  });
 
   it.each(routes)("delivers via $via after background restart", async ({ via, session }) => {
     const { load, send, deliveries } = setup();
