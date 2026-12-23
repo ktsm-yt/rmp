@@ -84,6 +84,7 @@ import threading
 import time
 import urllib.request
 import socketserver
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -681,12 +682,38 @@ def herdr(args, sock, timeout=HERDR_TIMEOUT):
     return r.returncode, r.stdout
 
 
+def listed_pane(pid, deadline):
+    """Read one listed Claude's pane within the deadline shared by all sessions."""
+    def ps(*flags):
+        if time.monotonic() >= deadline:
+            return ""
+        with subprocess.Popen(["/bin/ps", *flags, "-o", "command=", "-p", str(pid)],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace") as proc:
+            try:
+                out, _ = proc.communicate(timeout=deadline - time.monotonic())
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                return ""
+            return out.partition("\n")[0] if proc.returncode == 0 else ""
+
+    try:
+        # Only plain ps separates the command line from the environment for the headless check.
+        m = re.match(r"\s*(\S+)(.*)", ps("-ww"))
+        if m and os.path.basename(m.group(1)) == "claude" and not HEADLESS_RE.search(m.group(2)):
+            return herdr_place(ps("-Eww"))
+    except OSError:
+        pass
+    return None
+
+
 def herdr_overlay(sessions):
     """{sid: {label, direct}} for listed sessions whose Claude runs in a herdr pane with Claude in it.
     direct is only "the inbox may try"; /deliver checks everything again right before typing.
-    One ps and one `herdr pane list` per socket; anything that fails leaves the session out."""
-    claude = claude_panes() or {}
-    places = {sid: claude.get(s.get("pid")) for sid, s in sessions.items()}
+    Only inspect listed pids and run `herdr pane list` once per socket; failures leave the session out."""
+    # On macOS, ps -p with two or more pids costs as much as scanning all processes.
+    deadline = time.monotonic() + HERDR_TIMEOUT
+    with ThreadPoolExecutor() as pool:
+        places = dict(zip(sessions, pool.map(lambda s: listed_pane(s["pid"], deadline), sessions.values())))
     panes = {}
     for sock in {p[1] for p in places.values() if p}:
         r = herdr(["pane", "list"], sock, HERDR_LIST_TIMEOUT)
