@@ -123,7 +123,7 @@ def python_sabotages(path, wanted):
                 if isinstance(k, ast.keyword) and k.arg:
                     start, end = span(k)
                     if k is not parts[0]:  # 前のカンマごと消す
-                        start = re.search(rb",(?:\s|#[^\n]*\n)*$", code[:start]).start()
+                        start = re.search(rb",(?:\s|\\\n|#[^\n]*\n)*$", code[:start]).start()
                     else:  # 先頭は後ろのカンマごと、次の引数か閉じ括弧の前まで消す
                         end = span(after)[0] if after else span(n)[1] - 1
                     add(k, (start, end), "")

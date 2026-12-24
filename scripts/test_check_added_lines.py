@@ -197,7 +197,7 @@ except OSError:
     def test_python_keyword_arguments(self):
         for call, *broken in (
                 ("f(a=1, b=2)", "f(b=2)", "f(a=1)"), ("f(a=1,)", "f()"), ("f(a=1, **k)", "f(**k)"), ("f(a=1, *r)", "f(*r)"),
-                ("f(  # x, y\n  a=1,  # z\n)", "f(  # x, y\n  )"), ("f(x, a=1)", "f(x)"),
+                ("f(  # x, y\n  a=1,  # z\n)", "f(  # x, y\n  )"), ("f(x, a=1)", "f(x)"), ("f(x, \\\n  a=1)", "f(x)"),
                 ("d.mkdir(parents=True, exist_ok=True)", "d.mkdir(exist_ok=True)", "d.mkdir(parents=True)")):
             with self.subTest(call):
                 self.assertEqual(self.found("x.py", f"z = {call}\n", lambda path: [
