@@ -1022,10 +1022,12 @@ class Overlay {
       const ticket = reply.result.ticket;
       if (reply.route === "manual" && ticket) await this.copyText(cueText(ticket), manualToast(reply.result.deliver, ticket), send);
       else this.toast(reply.route === "now" ? SENT_NOW : reply.route === "next" ?
+        // equivalent: reply.route === "pending" ? "配送の返事を待っています。60秒後に未読なら手で届けられます" : "受信箱に保存しました" → ("配送の返事を待っています。60秒後に未読なら手で届けられます") because: a send that succeeded always has a ticket, so "manual" was handled above and only "pending" is left.
         SENT_NEXT : reply.route === "pending" ? "配送の返事を待っています。60秒後に未読なら手で届けられます" : "受信箱に保存しました", { send });
       if (only) this.draft(); else await this.drafts.clear();
       if (ticket && this.active) {
         const stop = startDeliveryWatch(ticket, reply.route, (value) => request({ type: "rmp:status", ticket: value }),
+          // equivalent: , window → (消す) because: window is already the default of this parameter.
           () => this.toast("読まれた", { send, read: true }), (text, success) => this.copyText(text, success, send), window);
         this.watches.add(stop);
       }
@@ -1132,6 +1134,7 @@ class Overlay {
       later.before(toast);
     } else {
       host.querySelector(".rmp-toast:not([data-rmp-ticket]):not([data-earlier])")?.remove();
+      // equivalent: send !== undefined → true because: only the comparison above reads it, and "undefined" is never greater than a number.
       if (send !== undefined) toast.dataset.send = String(send);
       host.append(toast);
     }

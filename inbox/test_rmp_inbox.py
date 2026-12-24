@@ -1717,6 +1717,22 @@ class Deliver(Served):
             self.assertEqual(module.herdr_overlay({A: {"pid": self.target}}), {})
             self.assertLess(slow.returncode, 0)
 
+    def test_list_leaves_out_what_ps_does_not_show_as_claude(self):
+        from unittest.mock import patch
+
+        spec = importlib.util.spec_from_file_location("rmp_inbox", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.HERDR_BIN = str(self.herdr_dir / "herdr")
+        # The same binary under its own name: another program in a pane that got the pid of an ended Claude.
+        other = subprocess.Popen([os.path.realpath(CLAUDE), "-c", "import time; time.sleep(600)"], env=self.in_pane())
+        self.procs.append(other)
+        overlay = module.herdr_overlay({A: {"pid": self.target}, B: {"pid": other.pid}})
+        self.assertEqual(overlay, {A: {"label": "依頼1", "direct": True}})
+        with patch.object(subprocess, "Popen", side_effect=OSError):
+            for count in (1, 11):  # one ps per session, and one ps for all
+                self.assertEqual(module.herdr_overlay(dict.fromkeys(range(count), {"pid": self.target})), {})
+
     def test_a_pane_without_claude_is_not_direct(self):
         self.answer("list", json.dumps({"result": {"panes": [{"pane_id": PANE, "label": "shell"}]}}))
         got, _ = self.listing()
