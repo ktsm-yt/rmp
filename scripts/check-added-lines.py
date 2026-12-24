@@ -209,7 +209,7 @@ def try_all(target, only, jobs):
             print(f"{'落ちた (' + fell[0] + ')' if fell else '落ちない'}\t{job['path']}:{job['line']}\t{job['name']}", flush=True)
             return fell
 
-        limit = untouched("壊す前の") * 5
+        limit = untouched("壊す前の") * 5  # CI で 3 回測ると、拡張は 13 個を壊して 1 つ 1.3〜6.0 秒 (元のまま 3.7〜6.3 秒)、受信箱は 10 個で 1.5〜90.0 秒 (同 73.4〜76.8 秒)。長くても元の 1.2 倍なので、4 倍の余裕がある
         for copy in copies:
             free.put(copy)
         results = list(pool.map(attempt, jobs))

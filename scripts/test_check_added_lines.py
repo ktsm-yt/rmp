@@ -55,12 +55,12 @@ class Examples(unittest.TestCase):
                               cwd=self.repo, capture_output=True, encoding="utf-8")
         return done.returncode, done.stdout + done.stderr
 
-    def added(self, cases, *notes, new=NEW):
+    def added(self, cases, *notes):
         """基準のコードに条件を 1 行足した時の、検査の (終了コード, 出力)。"""
         self.write(check.INBOX, OLD)
         self.write("inbox/test_rmp_inbox.py", TESTS.replace("{cases}", repr(cases)))
         self.commit()
-        self.write(check.INBOX, new.replace("{notes}", "".join(f"    # equivalent: {note}\n" for note in notes)))
+        self.write(check.INBOX, NEW.replace("{notes}", "".join(f"    # equivalent: {note}\n" for note in notes)))
         return self.run_check()
 
     def test_1_a_condition_no_test_sees_fails_and_is_shown(self):
