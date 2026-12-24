@@ -1026,6 +1026,7 @@ class Overlay {
       if (only) this.draft(); else await this.drafts.clear();
       if (ticket && this.active) {
         const stop = startDeliveryWatch(ticket, reply.route, (value) => request({ type: "rmp:status", ticket: value }),
+          // equivalent: , window → (消す) because: window is already the default of this parameter.
           () => this.toast("読まれた", { send, read: true }), (text, success) => this.copyText(text, success, send), window);
         this.watches.add(stop);
       }
@@ -1132,6 +1133,7 @@ class Overlay {
       later.before(toast);
     } else {
       host.querySelector(".rmp-toast:not([data-rmp-ticket]):not([data-earlier])")?.remove();
+      // equivalent: send !== undefined → true because: only the comparison above reads it, and "undefined" is never greater than a number.
       if (send !== undefined) toast.dataset.send = String(send);
       host.append(toast);
     }

@@ -83,6 +83,7 @@ export function createBackground(api: typeof chrome, fetchImpl: typeof fetch = f
         const previous: Record<string, Ways> = (await api.storage.session.get("ways")).ways ?? {};
         const saved = { ...ways };
         for (const [sid, way] of Object.entries(ways)) {
+          // equivalent: !way.rmv && !way.inbox && previous[sid] → (!way.rmv && !way.inbox) because: without a previous route this keeps undefined, and a send treats a missing way like { rmv: false, inbox: false }.
           if (!way.rmv && !way.inbox && previous[sid]) saved[sid] = previous[sid];
         }
         await api.storage.session.set({ ways: saved });
@@ -114,6 +115,7 @@ export function createBackground(api: typeof chrome, fetchImpl: typeof fetch = f
   // A stored send (marks, or one reply from its card) handed to its target the same way.
   async function deliver(result: InboxSendResult, to: string | null, { reply, ways, rmvUp }: Targets) {
     const session = reply.available ? reply.sessions.find((s) => s.sid === to) : undefined;
+    // equivalent: to && result.ticket → (to) because: both callers return before this unless the inbox stored the send, and a stored send always has a ticket.
     if (to && result.ticket) {
       const way = ways[to];
       // rmv first, as before. The inbox types into the herdr pane itself only when rmv is not there

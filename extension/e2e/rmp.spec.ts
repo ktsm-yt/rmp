@@ -191,14 +191,14 @@ test("4b 続けて送ると前の既読は届けましたの上に出る", async
 });
 
 // Run the built overlay on the page so the clock controls its timers, including the inbox checks.
-async function delivery(page: Page, second = "now", { failCopy = false, firstPending = false } = {}) {
+async function delivery(page: Page, second = "now", { failCopy = 0, firstPending = false } = {}) {
   await page.clock.install({ time: 0 });
   await page.clock.pauseAt(60_000);
   await page.setContent("<p>First</p><p>Second</p><p>Third</p>");
   await page.evaluate(({ second, failCopy, firstPending }) => {
     let sent = 0;
     Object.defineProperty(navigator, "clipboard", { value: { async writeText() {
-      if (failCopy) { failCopy = false; throw new Error("Copy failed"); }
+      if (failCopy-- > 0) throw new Error("Copy failed");
     } } });
     Object.assign(window, { chrome: { runtime: {
       onMessage: { addListener() {} },
@@ -207,9 +207,10 @@ async function delivery(page: Page, second = "now", { failCopy = false, firstPen
         if (type === "rmp:threads") return { threads: [] };
         if (type === "rmp:status") return document.body.dataset.read === ticket ? "read" : "new";
         if (type === "rmp:send") {
-          const route = ++sent === 2 ? second : sent === 1 && firstPending ? "pending" : "now";
+          const legacy = ++sent === 2 && second === "legacy"; // an old inbox stores the send and answers 204, without a ticket
+          const route = legacy ? "manual" : sent === 2 ? second : sent === 1 && firstPending ? "pending" : "now";
           if (route === "error") return { error: "配送エラー" };
-          return { kind: "sent", route, result: route === "failed" ? { ok: false } : { ok: true, ticket: String(sent) } };
+          return { kind: "sent", route, result: route === "failed" ? { ok: false } : { ok: true, ticket: legacy ? null : String(sent) } };
         }
         return {};
       },
@@ -270,6 +271,7 @@ for (const [route, message] of Object.entries({
   failed: "送信できませんでした。注釈は残しています",
   error: "配送エラー",
   pending: "配送の返事を待っています。60秒後に未読なら手で届けられます",
+  legacy: "受信箱に保存しました",
 })) {
   test(`既読 5 前の既読は ${route} の通知を残す`, async ({ page }) => {
     const { toasts, read } = await delivery(page, route);
@@ -280,7 +282,7 @@ for (const [route, message] of Object.entries({
 }
 
 test("既読 5 コピーに失敗した手での枠は前の既読の下に残る", async ({ page }) => {
-  const { toasts, read } = await delivery(page, "manual", { failCopy: true });
+  const { toasts, read } = await delivery(page, "manual", { failCopy: 1 });
   await expect(toasts).toHaveText([/^手で: \/rmp 2/]);
   await read(1);
   await expect(toasts).toHaveText(["前の送信が読まれた", /^手で: \/rmp 2/]);
@@ -301,13 +303,21 @@ test("既読 5 前の送信の返事を60秒待っても既読とは表示しな
 });
 
 test("既読 5 60秒後の手での枠からコピーしても前の既読は上に出る", async ({ page }) => {
-  const { toasts, read } = await delivery(page, "pending", { failCopy: true });
+  const { toasts, read } = await delivery(page, "pending", { failCopy: 1 });
   await page.clock.fastForward(60_000);
   await expect(toasts).toHaveText([/^手で: \/rmp 2/]);
   await toasts.getByRole("button", { name: "コピー" }).click();
   await expect(toasts).toHaveText(["コピーしました"]);
   await read(1);
   await expect(toasts).toHaveText(["前の送信が読まれた", "コピーしました"]);
+});
+
+test("既読 5 手での枠からのコピーがまた失敗しても枠は増えない", async ({ page }) => {
+  const { toasts } = await delivery(page, "manual", { failCopy: 2 });
+  await toasts.getByRole("button", { name: "コピー" }).click();
+  await expect(toasts).toHaveText([/^手で: \/rmp 2/]);
+  await toasts.getByRole("button", { name: "コピー" }).click();
+  await expect(toasts).toHaveText(["コピーしました"]);
 });
 
 test("既読 6 送信と関係ない通知は通常の既読に置き換える", async ({ page }) => {

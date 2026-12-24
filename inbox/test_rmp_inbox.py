@@ -1681,11 +1681,11 @@ class Deliver(Served):
         # Found on a real Mac: one Claude's environment held bytes that are not UTF-8, and GET /sessions crashed.
         env = {k.encode(): v.encode() for k, v in self.in_pane().items()}
         env[b"BROKEN"] = b"\xe5x"
-        self.session(self.sleeper(env), ME)
+        self.session(self.sleeper(env), B)
         got, _ = self.listing()
-        self.assertEqual(set(got), {ME, A})
+        self.assertEqual(set(got), {ME, A, B})
         self.assertIs(got[A]["direct"], True)
-        self.assertRefused("stale")  # ME's Claude is in the same pane; its environment was still read
+        self.assertRefused("stale")  # B's Claude is in the same pane; its environment was still read
 
     # GET /sessions
     def test_the_list_shows_the_pane_name_and_direct_without_rmv(self):
@@ -1716,6 +1716,22 @@ class Deliver(Served):
         with subprocess.Popen(["/bin/sleep", "2"], stdout=subprocess.PIPE, text=True) as slow, patch.object(subprocess, "Popen", return_value=slow):
             self.assertEqual(module.herdr_overlay({A: {"pid": self.target}}), {})
             self.assertLess(slow.returncode, 0)
+
+    def test_list_leaves_out_what_ps_does_not_show_as_claude(self):
+        from unittest.mock import patch
+
+        spec = importlib.util.spec_from_file_location("rmp_inbox", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.HERDR_BIN = str(self.herdr_dir / "herdr")
+        # The same binary under its own name: another program in a pane that got the pid of an ended Claude.
+        other = subprocess.Popen([os.path.realpath(CLAUDE), "-c", "import time; time.sleep(600)"], env=self.in_pane())
+        self.procs.append(other)
+        overlay = module.herdr_overlay({A: {"pid": self.target}, B: {"pid": other.pid}})
+        self.assertEqual(overlay, {A: {"label": "依頼1", "direct": True}})
+        with patch.object(subprocess, "Popen", side_effect=OSError):
+            for count in (1, 11):  # one ps per session, and one ps for all
+                self.assertEqual(module.herdr_overlay(dict.fromkeys(range(count), {"pid": self.target})), {})
 
     def test_a_pane_without_claude_is_not_direct(self):
         self.answer("list", json.dumps({"result": {"panes": [{"pane_id": PANE, "label": "shell"}]}}))

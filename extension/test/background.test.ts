@@ -251,7 +251,7 @@ describe("delivery when the session list times out", () => {
     { via: "inbox", session: { sid, direct: true } },
   ];
 
-  function setup(status = 200) {
+  function setup(status = 200, probe = 400) {
     vi.useFakeTimers();
     const f = fixture();
     const stored: (string | null)[] = [];
@@ -260,7 +260,7 @@ describe("delivery when the session list times out", () => {
     let slowProbe = false;
     f.fetchImpl.mockImplementation(async (input, init) => {
       if (input.includes("/sessions?") && lists.length) return Response.json({ sessions: lists.shift() });
-      if (init?.body === "{}" && !slowProbe) return new Response("", { status: 400 });
+      if (init?.body === "{}" && !slowProbe) return new Response("", { status: probe });
       if (input.includes("/sessions?") || init?.body === "{}")
         return new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("abort"))));
       if (input.endsWith("/done")) {
@@ -275,7 +275,7 @@ describe("delivery when the session list times out", () => {
     });
     async function load(...sessions: unknown[]) {
       lists.push(sessions);
-      await f.background.handle({ type: "rmp:targets", url }, sender);
+      return f.background.handle({ type: "rmp:targets", url }, sender);
     }
     async function send(message: unknown) {
       const pending = f.restart().handle(message, { ...sender, url });
@@ -310,6 +310,39 @@ describe("delivery when the session list times out", () => {
     await load({ sid, direct: true });
     expect(await send(picked)).toMatchObject({ route: "now" });
     expect(deliveries).toEqual([{ via: "inbox", sid, ticket }]);
+  });
+
+  it("drops the old inbox route when the newer list offers only rmv", async () => {
+    const { load, send, deliveries, delayProbe } = setup();
+    await load({ sid, deliverable: true, direct: true });
+    await load({ sid, deliverable: true });
+    delayProbe();
+    await send(picked);
+    expect(deliveries).toEqual([{ via: "rmv", sid, ticket }]);
+  });
+
+  it("remembers a route from a first list that also has a conversation without one", async () => {
+    const { load, send, deliveries } = setup();
+    await load({ sid: other }, { sid, direct: true });
+    expect(await send(picked)).toMatchObject({ route: "now" });
+    expect(deliveries).toEqual([{ via: "inbox", sid, ticket }]);
+  });
+
+  it("keeps each conversation's own route", async () => {
+    const { load, send, deliveries } = setup();
+    await load({ sid: other, deliverable: true }, { sid, direct: true });
+    await load({ sid: other }, { sid });
+    await send(picked);
+    expect(deliveries).toEqual([{ via: "inbox", sid, ticket }]);
+  });
+
+  it.each([[400, "now"], [403, "next"]])("offers and uses rmv only when it accepts the extension: probe %i", async (probe, route) => {
+    const { load, send, deliveries, lists } = setup(200, probe);
+    const session = { sid, delivery: "next", deliverable: true };
+    expect(await load(session)).toMatchObject({ options: [{ sid, delivery: route }] });
+    lists.push([session]);
+    expect(await send(picked)).toMatchObject({ route });
+    expect(deliveries).toEqual(route === "now" ? [{ via: "rmv", sid, ticket }] : []);
   });
 
   it("does not use a kept route while the current list answers", async () => {

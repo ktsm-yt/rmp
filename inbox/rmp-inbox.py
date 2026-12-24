@@ -685,15 +685,20 @@ def herdr(args, sock, timeout=HERDR_TIMEOUT):
 def listed_pane(pid, deadline):
     """Read one listed Claude's pane within the deadline shared by all sessions."""
     def ps(*flags):
+        # equivalent: time.monotonic() >= deadline → False because: past the deadline communicate() gets a negative timeout and raises at once, so the answer is still "".
+        # equivalent: time.monotonic() >= deadline → time.monotonic() > deadline because: only the very instant of the deadline differs, and ps cannot answer with no time left.
         if time.monotonic() >= deadline:
             return ""
         with subprocess.Popen(["/bin/ps", *flags, "-o", "command=", "-p", str(pid)],
+                              # equivalent: , stderr=subprocess.DEVNULL → (消す) because: the answer is read from stdout only; this just keeps ps out of the server's log.
+                              # equivalent: , text=True → (消す) because: errors= already turns on text mode.
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace") as proc:
             try:
                 out, _ = proc.communicate(timeout=deadline - time.monotonic())
             except subprocess.TimeoutExpired:
                 proc.kill()
                 return ""
+            # equivalent: out.partition("\n")[0] if proc.returncode == 0 else "" → (out.partition("\n")[0]) because: ps prints nothing to stdout when it fails.
             return out.partition("\n")[0] if proc.returncode == 0 else ""
 
     try:

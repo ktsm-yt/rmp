@@ -54,6 +54,9 @@ describe("extension boundary", () => {
     for (const base of testBases) expect(testBundle).toContain(base);
     for (const base of productBases) expect(productBundle).toContain(base);
   });
+  it.each([["dist", 800], ["dist-firefox", 800], ["dist-test", 10_000]])("%s waits %i ms for the session list", async (dist, ms) => {
+    expect((await import(join(root, dist, "inboxSend.js"))).SESSIONS_TIMEOUT_MS).toBe(ms);
+  });
   it("derives the Firefox manifest from the product one", async () => {
     const product = JSON.parse(await readFile(join(root, "dist", "manifest.json"), "utf8")) as Record<string, any>;
     const firefox = JSON.parse(await readFile(join(root, "dist-firefox", "manifest.json"), "utf8")) as Record<string, any>;

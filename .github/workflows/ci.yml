@@ -44,3 +44,33 @@ jobs:
       - uses: actions/checkout@v4
       - name: 受信箱
         run: python3 -u inbox/test_rmp_inbox.py -v
+
+  # PR で足した行を 1 つずつわざと壊し、どの試験も落ちなければ赤にする (使い方は scripts/check-added-lines.py の頭)。
+  added-lines-extension:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: npm ci
+        working-directory: extension
+      - name: 検査の自己試験
+        run: python3 scripts/test_check_added_lines.py
+      - name: 足した行を壊す
+        run: python3 -u scripts/check-added-lines.py extension --base "origin/$GITHUB_BASE_REF"
+
+  added-lines-inbox:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 足した行を壊す
+        run: python3 -u scripts/check-added-lines.py inbox --base "origin/$GITHUB_BASE_REF"
