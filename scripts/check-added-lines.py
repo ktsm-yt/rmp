@@ -6,7 +6,7 @@
   python3 scripts/check-added-lines.py screen      画面の行 (CI では流れない。-g '<e2e の名前>' で絞れる)
 
 --base (既定 origin/main) との merge-base から、今の作業中のファイルまでに足した・変えた行を見る (git add 前の新しいファイルと、
-消しただけの行は見ない)。壊すのは一時フォルダの写しの中だけ。落ちない壊し方が出たら、その行を見る試験を足す。
+消しただけの行は見ない。拡張と画面では、字下げのような空白だけの変更も見ない)。壊すのは一時フォルダの写しの中だけ。落ちない壊し方が出たら、その行を見る試験を足す。
 壊しても動きが同じなら、行の真上に壊し方 1 つにつき 1 行の注記を書く (Python は #。貼れる形で出力に出る):
   // equivalent: <元の字> → <壊した後の字> because: <理由>
 """
@@ -35,7 +35,8 @@ BUILD = [("組み上げ", ["node", "build.mjs", *option]) for option in ([], ["-
 TYPES = ("型", [BIN + "tsc", "--noEmit", "-p", "."])
 STEPS = {
     "extension": [*BUILD, ("単体", [BIN + "vitest", "run", "--bail=1"]), TYPES],
-    "inbox": [("受信箱", [sys.executable, "../inbox/test_rmp_inbox.py", "-f"])],
+    # -B が無いと、同じ秒に同じ長さの壊し方が続いた時に、Python が前の壊し方の .pyc を使う。
+    "inbox": [("受信箱", [sys.executable, "-B", "../inbox/test_rmp_inbox.py", "-f"])],
     "screen": [TYPES, BUILD[1], ("画面", [BIN + "playwright", "test", "-x", "--reporter=line"])],
 }
 # 受信箱の試験は、同時に流すと偽の Claude が ps 越しに互いに見えて無関係な試験が落ちる。
@@ -58,11 +59,11 @@ def target_of(path):
     return "inbox" if path == INBOX else "extension" if re.match(r"extension/(build\.mjs|src/.*\.[cm]?[jt]sx?)$", path) else None
 
 
-def added_lines(base):
-    """{path: 足した・変えた行の番号}"""
+def added_lines(base, target):
+    """{path: 足した・変えた行の番号}。空白だけの変更は、字下げで動きが変わる Python の時だけ数える。"""
     found, path = {}, ""
-    diff = output("git", "-c", "core.quotepath=off", "diff", "-U0", "-M", "--no-color", "--no-ext-diff",
-                  "--src-prefix=a/", "--dst-prefix=b/", output("git", "merge-base", base, "HEAD").strip())
+    diff = output("git", "-c", "core.quotepath=off", "diff", "-U0", "-M", *([] if target == "inbox" else ["-w"]),
+                  "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", output("git", "merge-base", base, "HEAD").strip())
     for row in diff.split("\n"):
         if m := re.match(r"\+\+\+ b/([^\t]*)", row):
             path = m[1]
@@ -117,9 +118,15 @@ def python_sabotages(path, wanted):
         elif isinstance(n, ast.Expr) and not isinstance(n.value, ast.Constant):
             add(n, span(n), "pass")
         elif isinstance(n, ast.Call):
-            for k in (k for k in n.keywords if k.arg):
-                before = re.search(rb",(?:\s|#[^\n]*\n)*$", code[:span(k)[0]])
-                add(k, (before.start() if before else span(k)[0], span(k)[1]), "")
+            parts = sorted([*n.args, *n.keywords], key=span)
+            for k, after in zip(parts, [*parts[1:], None]):
+                if isinstance(k, ast.keyword) and k.arg:
+                    start, end = span(k)
+                    if k is not parts[0]:  # 前のカンマごと消す
+                        start = re.search(rb",(?:\s|#[^\n]*\n)*$", code[:start]).start()
+                    else:  # 先頭は後ろのカンマごと、次の引数か閉じ括弧の前まで消す
+                        end = span(after)[0] if after else span(n)[1] - 1
+                    add(k, (start, end), "")
         elif isinstance(n, ast.ExceptHandler) and n.type:
             add(n.type, span(n.type), "ZeroDivisionError")
     return list(out.values())
@@ -224,7 +231,7 @@ def main():
     parser.add_argument("-g", dest="only", help="screen で流す e2e の名前 (playwright の -g)")
     args = parser.parse_args()
     os.chdir(output("git", "rev-parse", "--show-toplevel").strip())
-    began, added = time.time(), added_lines(args.base)
+    began, added = time.time(), added_lines(args.base, args.target)
     unseen = sum(len(lines) for path, lines in added.items() if target_of(path) == "screen")
     if args.target == "extension" and unseen:
         print(f"画面の足した行が {unseen} 行。ここでは見ていない。手元でこれを打つ: "

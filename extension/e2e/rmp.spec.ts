@@ -207,9 +207,10 @@ async function delivery(page: Page, second = "now", { failCopy = 0, firstPending
         if (type === "rmp:threads") return { threads: [] };
         if (type === "rmp:status") return document.body.dataset.read === ticket ? "read" : "new";
         if (type === "rmp:send") {
-          const route = ++sent === 2 ? second : sent === 1 && firstPending ? "pending" : "now";
+          const legacy = ++sent === 2 && second === "legacy"; // an old inbox stores the send and answers 204, without a ticket
+          const route = legacy ? "manual" : sent === 2 ? second : sent === 1 && firstPending ? "pending" : "now";
           if (route === "error") return { error: "配送エラー" };
-          return { kind: "sent", route, result: route === "failed" ? { ok: false } : { ok: true, ticket: String(sent) } };
+          return { kind: "sent", route, result: route === "failed" ? { ok: false } : { ok: true, ticket: legacy ? null : String(sent) } };
         }
         return {};
       },
@@ -270,6 +271,7 @@ for (const [route, message] of Object.entries({
   failed: "送信できませんでした。注釈は残しています",
   error: "配送エラー",
   pending: "配送の返事を待っています。60秒後に未読なら手で届けられます",
+  legacy: "受信箱に保存しました",
 })) {
   test(`既読 5 前の既読は ${route} の通知を残す`, async ({ page }) => {
     const { toasts, read } = await delivery(page, route);

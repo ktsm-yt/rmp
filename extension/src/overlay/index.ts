@@ -1022,7 +1022,6 @@ class Overlay {
       const ticket = reply.result.ticket;
       if (reply.route === "manual" && ticket) await this.copyText(cueText(ticket), manualToast(reply.result.deliver, ticket), send);
       else this.toast(reply.route === "now" ? SENT_NOW : reply.route === "next" ?
-        // equivalent: reply.route === "pending" ? "配送の返事を待っています。60秒後に未読なら手で届けられます" : "受信箱に保存しました" → ("配送の返事を待っています。60秒後に未読なら手で届けられます") because: a send that succeeded always has a ticket, so "manual" was handled above and only "pending" is left.
         SENT_NEXT : reply.route === "pending" ? "配送の返事を待っています。60秒後に未読なら手で届けられます" : "受信箱に保存しました", { send });
       if (only) this.draft(); else await this.drafts.clear();
       if (ticket && this.active) {

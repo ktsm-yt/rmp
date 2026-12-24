@@ -5,6 +5,7 @@
 """
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -51,8 +52,9 @@ class Examples(unittest.TestCase):
         self.git("commit", "-qm", "x")
 
     def run_check(self, target="inbox"):
+        env = {name: value for name, value in os.environ.items() if name != "PYTHONDONTWRITEBYTECODE"}  # CI と同じく .pyc を書かせる
         done = subprocess.run([sys.executable, HERE / "check-added-lines.py", target, "--base", "HEAD"],
-                              cwd=self.repo, capture_output=True, encoding="utf-8")
+                              cwd=self.repo, env=env, capture_output=True, encoding="utf-8")
         return done.returncode, done.stdout + done.stderr
 
     def added(self, cases, *notes):
@@ -128,6 +130,26 @@ class Examples(unittest.TestCase):
         self.assertIn("試した壊し方 0、", out)
         self.assertEqual(check.target_of("extension/src/overlay/new.ts"), "extension")
 
+    def test_8_only_python_counts_lines_that_were_just_indented(self):
+        self.write("extension/src/new.ts", "a && b;\n")
+        self.write(check.INBOX, "if x:\n    pass\ny = a and b\n")
+        self.commit()
+        self.write("extension/src/new.ts", "{\n  a && b;\n}\n")
+        self.write(check.INBOX, "if x:\n    pass\n    y = a and b\n")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        self.assertEqual(check.added_lines("HEAD", "extension"), {"extension/src/new.ts": {1, 3}})
+        self.assertEqual(check.added_lines("HEAD", "inbox")[check.INBOX], {3})
+
+    def test_9_a_sabotage_is_not_judged_by_the_bytecode_of_the_one_before(self):
+        self.write(check.INBOX, "def allowed(a):\n    return 0\ndef unseen(b):\n    return 0\n")
+        self.write("inbox/test_rmp_inbox.py", TESTS.replace("{cases}", "[((2,), True), ((1,), False)]"))
+        self.commit()
+        self.write(check.INBOX, "def allowed(a):\n    return a > 1\ndef unseen(b):\n    return b > 2\n")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("落ちた 1 {'受信箱': 1}、落ちない 1、", out)
+
 
 class Sabotages(unittest.TestCase):
     """壊し方の一覧そのもの。種類が 1 つ消えても、検査は『全部落ちた』と言ってしまうため。"""
@@ -171,6 +193,16 @@ except OSError:
             "2: run(1, limit=20) → pass", "2: , limit=20 → ", "2: 20 → 200",
             "3: c if d >= 1 else e → (c)", "3: c if d >= 1 else e → (e)", "3: d >= 1 → d > 1",
             "6: f or \\\n        g → (f)", "7: OSError → ZeroDivisionError"]))
+
+    def test_python_keyword_arguments(self):
+        for call, *broken in (
+                ("f(a=1, b=2)", "f(b=2)", "f(a=1)"), ("f(a=1,)", "f()"), ("f(a=1, **k)", "f(**k)"), ("f(a=1, *r)", "f(*r)"),
+                ("f(  # x, y\n  a=1,  # z\n)", "f(  # x, y\n  )"), ("f(x, a=1)", "f(x)"),
+                ("d.mkdir(parents=True, exist_ok=True)", "d.mkdir(exist_ok=True)", "d.mkdir(parents=True)")):
+            with self.subTest(call):
+                self.assertEqual(self.found("x.py", f"z = {call}\n", lambda path: [
+                    {"line": 1, "was": "", "text": one["code"]} for one in check.python_sabotages(path, {1, 2})]),
+                    sorted(f"1:  → z = {one}\n" for one in broken))
 
 
 if __name__ == "__main__":
