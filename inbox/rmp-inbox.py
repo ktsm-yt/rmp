@@ -691,6 +691,7 @@ def listed_pane(pid, deadline):
             return ""
         with subprocess.Popen(["/bin/ps", *flags, "-o", "command=", "-p", str(pid)],
                               # equivalent: , stderr=subprocess.DEVNULL → (消す) because: the answer is read from stdout only; this just keeps ps out of the server's log.
+                              # equivalent: , text=True → (消す) because: errors= already turns on text mode.
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace") as proc:
             try:
                 out, _ = proc.communicate(timeout=deadline - time.monotonic())

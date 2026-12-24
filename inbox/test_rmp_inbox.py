@@ -1681,11 +1681,11 @@ class Deliver(Served):
         # Found on a real Mac: one Claude's environment held bytes that are not UTF-8, and GET /sessions crashed.
         env = {k.encode(): v.encode() for k, v in self.in_pane().items()}
         env[b"BROKEN"] = b"\xe5x"
-        self.session(self.sleeper(env), ME)
+        self.session(self.sleeper(env), B)
         got, _ = self.listing()
-        self.assertEqual(set(got), {ME, A})
+        self.assertEqual(set(got), {ME, A, B})
         self.assertIs(got[A]["direct"], True)
-        self.assertRefused("stale")  # ME's Claude is in the same pane; its environment was still read
+        self.assertRefused("stale")  # B's Claude is in the same pane; its environment was still read
 
     # GET /sessions
     def test_the_list_shows_the_pane_name_and_direct_without_rmv(self):
